@@ -1,0 +1,121 @@
+import os
+import re
+import unittest
+
+import credarium as crdm
+from _util import CrdmCase, run
+
+
+class TestRender(CrdmCase):
+    def test_render_offline_no_external_refs(self):
+        self.add_claim(statement="s", title="t")
+        out, _ = self.crdm(["render"])
+        p = os.path.join(self.dir, ".credarium", "graph.html")
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        self.assertNotIn("__CRDM_", html)
+        self.assertIsNone(re.search(
+            r'<script[^>]+src="https?://|<link[^>]+href="https?://', html))
+        self.assertIn("var DATA =", html)
+
+    def test_render_missing_vendor_fails(self):
+        self.add_claim(statement="s", title="t")
+        orig = crdm.VENDOR_JS
+        crdm.VENDOR_JS = "does-not-exist.js"
+        try:
+            code, out, err = run(["render"], self.dir)
+        finally:
+            crdm.VENDOR_JS = orig
+        self.assertEqual(2, code)
+        self.assertIn("missing", err)
+
+    def test_render_cdn_explicit(self):
+        self.add_claim(statement="s", title="t")
+        out, _ = self.crdm(["render", "--cdn"])
+        p = os.path.join(self.dir, ".credarium", "graph.online.html")
+        self.assertTrue(os.path.exists(p))
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('src="https://unpkg.com', html)
+
+    def test_render_escapes_script_breakout(self):
+        self.add_claim(
+            statement='</script><script>window.CRDM_REVIEW_MARKER=1</script>',
+            title="x")
+        self.crdm(["render"])
+        p = os.path.join(self.dir, ".credarium", "graph.html")
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        self.assertNotIn("</script><script>window.CRDM_REVIEW_MARKER", html)
+        self.assertIn("<\\/script>", html)
+        self.assertNotIn("CRDM_REVIEW_MARKER=1</script>", html)
+
+    def test_render_rebases_relative_links(self):
+        self.add_evidence(result="r", link="reports/pilot.md")
+        self.crdm(["render"])
+        p = os.path.join(self.dir, ".credarium", "graph.html")
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        # html lives in .credarium/, project root one level up
+        self.assertIn('"base": "..', html)
+
+    def test_render_single_pass_no_placeholder_crosstalk_and_escaped_title(self):
+        # P2-6: literal __CRDM_TITLE__ / __CRDM_LIB__ inside node text must NOT
+        # be replaced, and HTML characters in project title must be escaped.
+        from unittest import mock
+        self.add_claim(
+            title="a & b < c",
+            statement="literal __CRDM_TITLE__ and __CRDM_LIB__")
+        orig_basename = os.path.basename
+        def fake_basename(path):
+            if os.path.abspath(path) == os.path.abspath(self.dir):
+                return 'proj<script>&"t"'
+            return orig_basename(path)
+        with mock.patch("os.path.basename", side_effect=fake_basename):
+            self.crdm(["render"])
+        p = os.path.join(self.dir, ".credarium", "graph.html")
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("literal __CRDM_TITLE__ and __CRDM_LIB__", html)
+        self.assertIn(
+            "<title>proj&lt;script&gt;&amp;&quot;t&quot; — credarium</title>",
+            html)
+        self.assertNotIn("<title>proj<script>", html)
+
+    def test_template_wrap_and_decoupled_filters(self):
+        # P2-6: verify wrapTitle logic and hideDone/hideSup decoupling
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo, "templates", "graph.html"),
+                  encoding="utf-8") as f:
+            tpl = f.read()
+        # hideDone must only filter closed/retired, independent of hideSup
+        self.assertIn(
+            'if (hideDone && (n.inquiry === "closed" || n.status === "retired")) return;',
+            tpl)
+        self.assertNotIn('hideDone && (n.superseded_by', tpl)
+        # wrapTitle must run BEFORE esc(), then escape each wrapped line
+        self.assertIn('wrapTitle(n.title || "", 20).split("\\n").map(esc)', tpl)
+        self.assertNotIn('wrapTitle(esc(', tpl)
+        # Optionally verify wrapTitle behavior in node if node is available
+        import shutil, subprocess
+        if shutil.which("node"):
+            m = re.search(r"function wrapTitle\(.*?\n\}", tpl, re.S)
+            self.assertTrue(m)
+            js = (
+                m.group(0) + "\n"
+                "const r1 = wrapTitle('a'.repeat(60), 20);\n"
+                "if (r1.split('\\n').length !== 3 || r1.includes('…')) process.exit(10);\n"
+                "const r2 = wrapTitle('a'.repeat(65), 20);\n"
+                "const l3 = r2.split('\\n')[2];\n"
+                "if (l3.length !== 20 || !l3.endsWith('…')) process.exit(11);\n"
+                "const r3 = wrapTitle('测'.repeat(31), 20);\n"
+                "const c3 = r3.split('\\n')[2];\n"
+                "if (c3.length !== 10 || !c3.endsWith('…')) process.exit(12);\n"
+            )
+            res = subprocess.run(["node", "-e", js], capture_output=True,
+                                 text=True)
+            self.assertEqual(0, res.returncode, res.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

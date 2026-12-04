@@ -1,0 +1,43 @@
+{
+  "nodes": [
+    {"ref": "$c3", "type": "claim", "title": "训练数据覆盖工况包络",
+     "statement": "训练集覆盖转速 500–3000rpm 与负载 0–80%",
+     "scope": "仅 CNC-7 号机床", "area": "data", "assumed": true},
+    {"ref": "$c1", "type": "claim", "title": "重构误差门控有效",
+     "statement": "自编码器重构误差在留出故障族上 OOD AUC > 0.85",
+     "scope": "held-out fault families 划分", "area": "gate"},
+    {"ref": "$c2", "type": "claim", "title": "模型抗噪",
+     "statement": "SNR≥10dB 时 OOD AUC 下降 < 0.03",
+     "verdict": "contested", "area": "robust"},
+    {"ref": "$c4", "type": "claim", "title": "基线对比充分",
+     "statement": "Mahalanobis 与 Energy 基线在同一 OOD 划分上评估",
+     "verdict": "untested", "area": "gate"},
+    {"ref": "$e1", "type": "evidence", "title": "试点 OOD 实验",
+     "ekind": "experiment", "result": "3 seeds 平均 AUC 0.81 (0.79–0.83)",
+     "link": "reports/pilot-ood.md", "limits": "仅 3 seeds，无基线对照",
+     "date": "2026-09-01", "area": "gate"},
+    {"ref": "$e2", "type": "evidence", "title": "文献对照 Zhang2025",
+     "ekind": "literature",
+     "result": "SNR 10dB 时同类自编码器 AUC 下降 0.05",
+     "link": "refs/zhang2025.md", "limits": "数据集不同，仅参考",
+     "date": "2026-08-28", "area": "robust"},
+    {"ref": "$d1", "type": "decision", "title": "是否投入全基线对比",
+     "question": "投入一周跑 Mahalanobis/Energy 全基线对比？",
+     "options": ["继续全基线", "先做消融", "暂停门控方向"],
+     "continue_if": "复现实验 AUC > 0.85",
+     "pivot_if": "消融显示瓶颈在特征提取而非门控",
+     "stop_if": "与最强基线差距 < 0.02",
+     "area": "gate"}
+  ],
+  "edges": [
+    {"from": "$e1", "relation": "supports", "to": "$c1", "strength": "weak"},
+    {"from": "$e1", "relation": "insufficient", "to": "$c1",
+     "why": "未与 Mahalanobis/Energy 基线对比，无法推出相对优势"},
+    {"from": "$e2", "relation": "refutes", "to": "$c2", "strength": "moderate",
+     "why": "可比设置下文献观测到更大下降（0.05 > 0.03 阈值）"},
+    {"from": "$c1", "relation": "requires", "to": "$c3"},
+    {"from": "$d1", "relation": "requires", "to": "$c3"},
+    {"from": "$e1", "relation": "informs", "to": "$d1"},
+    {"from": "$d1", "relation": "motivates", "to": "$c4"}
+  ]
+}

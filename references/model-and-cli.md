@@ -1,0 +1,69 @@
+# Model and CLI
+
+Use the CLI from the research project directory. `crdm` is shorthand for the installed `credarium` / `crdm` CLI or the interpreter and absolute script path described in [SKILL.md](../SKILL.md). The node IDs below are illustrative; use IDs returned by the current graph. `crdm COMMAND --help` lists command flags.
+
+## Records and revisions
+
+| Type | Content: change with `supersede` | Metadata: change with `set` |
+| --- | --- | --- |
+| claim | `statement`, `scope` | `title`, `area`, `tags`, `verdict`, `inquiry`, `inquiry_note`, `assumed`, `confidence` |
+| evidence | `ekind`, `result`, `limits` | `title`, `area`, `tags`, `link`, `date` |
+| decision | `question`, `options`, `chosen`, `rationale`, `continue_if`, `pivot_if`, `stop_if` | `title`, `area`, `tags`; `status` changes via `decide` |
+
+Claim verdicts are `untested`, `supported`, `contested`, or `refuted`. Inquiry is independently `active`, `paused`, or `closed`; paused/closed requires `inquiry_note`. `assumed` marks an unproven premise being relied on; it cannot coexist with `refuted`. Optional confidence is `low`, `medium`, or `high`.
+
+Evidence kinds are `experiment`, `derivation`, `literature`, and `observation`. The CLI accepts `--kind`; batch JSON uses `ekind` because `kind` is the storage record discriminator. Report links are relative to the research project root or an HTTP(S) URL.
+
+A decision starts `pending`. `decide --chosen` makes it `made`; the choice must belong to `options`, or be added using `--option`. Use `--rationale` for the decision's reason; if omitted on a decision with no rationale yet, `--note` is used as a fallback (and omitting both prints a warning). `retire ID --note "..."` archives a pending or made decision as `retired` (hidden from active frontier views). Current made decisions remain in `view` until superseded or retired. Superseded nodes cannot be mutated by `set`, `decide`, `retire`, `link`, or `resolve`.
+
+`supersede` copies the old fields unless overridden, including statuses and rationale. Set any values that need reconsideration explicitly. It creates a new ID and revision edge but leaves other edges on the old version; `check` identifies stale references, stale `resolved.by` links, and decisions whose upstream basis was superseded. `relink` preserves the edge's `resolved` marker, so reopen a gap explicitly if its earlier resolution no longer applies.
+
+For larger graphs, use three-scale navigation (`crdm map` → `crdm view` → `crdm focus ID --hops 2`), reversible structural folding (`crdm fold ID --note "..."` / `crdm fold ID --unfold --note "..."`), preview-first consolidation (`crdm consolidate C-001 C-002 --title ... --statement ... [--apply --carry-scope --note "..."]`, preserving all colliding resolution bases and multi-round provenance while refusing silent truncation or `requires` cycles), full artifact hash verification (`crdm check --artifacts` / `crdm check --deep`; `set link` preserves recorded digests and requires `supersede` when report bytes change), explicit format upgrades for legacy/mixed v1 stores (`crdm upgrade`), and RO-Crate 1.2 export (`crdm export rocrate --license <URI-or-notice> [--out DIR]`, staged safely with target-store protection and transaction-consistent snapshot+journal snapshots, or configure a default dataset license via `crdm init --license ...`).
+
+Example mutations, applied only when the stated change is justified:
+
+```text
+crdm set C-001 inquiry=paused "inquiry_note=Await independent data" --note "Validation paused"
+crdm set C-001 tags=validation,holdout
+crdm decide D-001 --chosen continue --rationale "Proceed subject to held-out confirmation"
+crdm supersede D-001 options=continue,stop chosen=stop "rationale=Replication failed" --note "Revise decision"
+crdm relink D-001 requires C-001 --from D-002 --note "Reviewed replacement decision dependency"
+crdm resolve E-001 insufficient C-001 --by E-002 --note "Independent validation addressed this gap"
+crdm resolve E-001 insufficient C-001 --unresolve --note "Revised scope reopens the gap"
+```
+
+`set` on verdict/inquiry and every `supersede`, `relink`, `unlink`, or `resolve` operation require a note. `tags` accepts comma-separated values in `set` and `supersede`; changing `options` in place is disallowed, so use `supersede`. Quote a whole `key=value` argument when it contains spaces.
+
+## Relations
+
+| Relation | Direction | Required fields |
+| --- | --- | --- |
+| supports | evidence/claim -> claim | `strength`: weak, moderate, strong |
+| refutes | evidence/claim -> claim | `strength`, `why` |
+| insufficient | evidence/claim -> claim | `why`: what remains missing |
+| requires | claim/decision -> claim | none |
+| informs | evidence/claim -> decision | none |
+| motivates | decision -> claim | none |
+| supersedes | new -> old, same type | created by `supersede` |
+
+An edge is unique by `(from, relation, to)`. Only `refutes` and `insufficient` can be resolved; their resolution records a note, time, and optional existing `--by` node. Resolution records a judgment that the issue was addressed, not an automatic proof or verdict update.
+
+## Batch input
+
+Use `crdm add --json-file batch.json` for an atomic batch. Local `$ref` names refer only to nodes within that batch; existing nodes use their actual IDs. This small example illustrates an unresolved gap, not an actual research finding:
+
+```json
+{
+  "nodes": [
+    {"ref": "$claim", "type": "claim", "title": "Transfer benefit", "statement": "The method improves held-out prediction"},
+    {"ref": "$pilot", "type": "evidence", "title": "Pilot", "ekind": "experiment", "result": "Exploratory positive signal", "limits": "No held-out confirmation"}
+  ],
+  "edges": [
+    {"from": "$pilot", "relation": "insufficient", "to": "$claim", "why": "Held-out confirmation missing"}
+  ]
+}
+```
+
+## Reading the result
+
+`view --area NAME` includes pending and made decisions with their required premises. It emits as many entries as fit the default 6000-character budget and marks omissions; mandatory headers and errors can exceed the budget. `--all` removes the budget restriction, not the area or lifecycle filters. Use `show ID` for full node detail, `why ID` for evidence, and `impact ID` for affected downstream work. Counts are navigation aids, not evidence weights; `est_tokens` is an estimate.

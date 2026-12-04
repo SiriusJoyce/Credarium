@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>__CRDM_TITLE__ — credarium</title>
+<style>
+  :root {
+    --bg:#f4f1ec; --panel:#fbfaf6; --fg:#4a4640; --dim:#9a938a;
+    --err:#b5746e; --warn:#b09355; --line:#e3ddd2;
+    --accent:#7a8b99;            /* single muted accent, locked page-wide */
+    --r:8px;                     /* one radius scale for everything */
+    --mono:"Cascadia Code","JetBrains Mono",Consolas,monospace;
+    --sans:system-ui,"Segoe UI","Microsoft YaHei",sans-serif;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.55 var(--sans);
+         background:var(--bg); color:var(--fg); display:flex; height:100vh; }
+  #net { flex:1; }
+  #side { width:320px; min-width:320px; background:var(--panel);
+          border-left:1px solid var(--line); overflow-y:auto;
+          padding:14px 14px 24px; }
+  h1 { font-size:14px; font-weight:600; letter-spacing:.02em;
+       margin:0 0 2px; }
+  h2 { font-size:10px; font-weight:600; color:var(--dim);
+       text-transform:uppercase; letter-spacing:.12em; margin:18px 0 6px; }
+  .row { margin:4px 0; }
+  label.f { display:block; cursor:pointer; padding:2px 0; font-size:12px; }
+  input[type=text], select {
+    width:100%; background:#fff; color:var(--fg);
+    border:1px solid var(--line); border-radius:var(--r);
+    padding:6px 8px; font:12px var(--sans); }
+  input[type=text]:focus-visible, select:focus-visible,
+  button:focus-visible, #issues div:focus-visible {
+    outline:2px solid var(--accent); outline-offset:1px; }
+  input[type=text]::placeholder { color:#b5aea2; }
+  #banner { position:fixed; top:0; left:0; right:320px; z-index:9;
+            background:#e8d9b0; color:#6b5d3f; font-weight:600;
+            font-size:12px; padding:5px 12px; display:none;
+            border-bottom:1px solid #d9c491; }
+  .tag { display:inline-block; font:600 9px/1 var(--sans);
+         letter-spacing:.08em; border-radius:3px; padding:2px 5px;
+         margin-right:6px; vertical-align:1px; }
+  .tag.e { background:#f3ddd9; color:var(--err); }
+  .tag.w { background:#efe4cc; color:#8a6f3a; }
+  #issues div { cursor:pointer; padding:4px 6px; border-radius:var(--r);
+                font-size:12px; }
+  #issues div:hover { background:#f0ece4; }
+  #issues div:active { transform:translateY(1px); }
+  #detail { white-space:pre-wrap; word-break:break-word; font-size:12px;
+            font-family:var(--sans); }
+  #detail .k { color:var(--dim); font-size:11px; }
+  #detail .nid { font:600 12px var(--mono); color:var(--accent); }
+  #detail a { color:var(--accent); }
+  .meta { color:var(--dim); font-size:11px; }
+  #side::-webkit-scrollbar { width:8px; }
+  #side::-webkit-scrollbar-thumb { background:var(--line); border-radius:4px; }
+</style>
+</head>
+<body>
+<div id="banner">SYNTHETIC DATA — 本图为虚构示例数据</div>
+<div id="net"></div>
+<div id="side">
+  <h1 id="title">credarium</h1>
+  <div class="meta" id="meta"></div>
+  <h2>issues</h2>
+  <div id="issues"><div class="meta">loading…</div></div>
+  <h2>filter</h2>
+  <input type="text" id="q" aria-label="search" placeholder="search title / statement…">
+  <div class="row"><label class="f"><input type="checkbox" id="hideDone" checked>
+    hide closed / retired</label></div>
+  <div class="row"><label class="f"><input type="checkbox" id="hideSup" checked>
+    hide superseded nodes</label></div>
+  <div id="areas"></div>
+  <h2>layout</h2>
+  <select id="layout">
+    <option value="hier">hierarchical (dependency layers)</option>
+    <option value="phys">physics (force)</option>
+  </select>
+  <h2>detail</h2>
+  <div id="detail" class="meta">click a node</div>
+</div>
+__CRDM_LIB__
+<script>
+var DATA = __CRDM_DATA__;
+
+// Morandi-style muted palette
+var COLORS = {
+  untested:  "#a8bccb", supported: "#a3c4a0", contested: "#d8c39a",
+  refuted:   "#d3a19b", pending:   "#c3b2cc", made:      "#a3c4a0",
+  retired:   "#c4c0b8",
+  experiment:"#9fbcb0", derivation:"#9daec2", literature:"#bdaec4",
+  observation:"#d9c9a3"
+};
+var EDGE_STYLE = {
+  supports:     {color:"#8ba98b", dashes:false, arrows:"to"},
+  refutes:      {color:"#c08a80", dashes:false, arrows:"to"},
+  requires:     {color:"#8fa3bb", dashes:false, arrows:"to"},
+  insufficient: {color:"#a8a8a8", dashes:true,  arrows:"to", label:"?"},
+  informs:      {color:"#b3a3c0", dashes:true,  arrows:"to"},
+  motivates:    {color:"#93afa6", dashes:true,  arrows:"to"},
+  supersedes:   {color:"#b0aca6", dashes:[2,4], arrows:"to"}
+};
+var SHAPES = {claim:"box", evidence:"ellipse", decision:"diamond"};
+var NODE_FG = "#4a4640";
+
+// CJK-aware label wrapping: CJK chars count as 2 columns; max 3 lines
+function wrapTitle(s, width){
+  width = width || 22;
+  var lines = [], cur = "", curW = 0;
+  for (var i = 0; i < s.length; i++){
+    var ch = s[i];
+    var w = s.charCodeAt(i) > 0x2E7F ? 2 : 1;
+    if (curW + w > width && cur){
+      if (lines.length === 2){
+        while (cur && curW + 1 > width){
+          var last = cur.slice(-1);
+          cur = cur.slice(0, -1);
+          curW -= last.charCodeAt(0) > 0x2E7F ? 2 : 1;
+        }
+        cur += "…";
+        break;
+      }
+      lines.push(cur); cur = ""; curW = 0;
+    }
+    cur += ch; curW += w;
+  }
+  if (cur) lines.push(cur);
+  return lines.join("\n");
+}
+
+function colorOf(n){
+  var key = n.type==="claim" ? n.verdict
+          : n.type==="decision" ? n.status : n.ekind;
+  return COLORS[key] || "#8a93a3";
+}
+function buildNodes(){
+  var q = document.getElementById("q").value.toLowerCase();
+  var hideDone = document.getElementById("hideDone").checked;
+  var hideSup = document.getElementById("hideSup").checked;
+  var areaOn = {};
+  document.querySelectorAll("#areas input").forEach(function(cb){
+    areaOn[cb.value] = cb.checked;
+  });
+  var items = [];
+  DATA.nodes.forEach(function(n){
+    if (hideSup && n.superseded_by) return;
+    if (hideDone && (n.inquiry === "closed" || n.status === "retired")) return;
+    if (n.area && areaOn[n.area] === false) return;
+    if (q && !((n.title||"")+" "+(n.statement||"")+" "+(n.result||"")
+               +" "+(n.question||"")).toLowerCase().includes(q)) return;
+    var wrapped = wrapTitle(n.title || "", 20).split("\n").map(esc).join("\n");
+    var lbl = "<b>" + esc(n.id) + "</b>\n" + wrapped;
+    items.push({id:n.id, label:lbl, shape:SHAPES[n.type],
+      color:{background:colorOf(n),
+             border: n.assumed ? "#b09355" : "#b8b0a2",
+             highlight:{background:colorOf(n), border:"#7a8b99"}},
+      borderWidth: n.assumed ? 2.5 : 1,
+      margin: 10,
+      widthConstraint: {minimum: 80, maximum: 200},
+      shadow:{enabled:true, color:"rgba(90,80,60,0.12)", size:6, x:0, y:2},
+      font:{color:NODE_FG, size:12, multi:"html",
+            face:"system-ui, Segoe UI, Microsoft YaHei",
+            bold:{color:"#3c3833", size:12, mod:"bold",
+                  face:"Cascadia Code, Consolas, monospace"}},
+      opacity: n.superseded_by ? 0.5 : 1,
+      title: (n.statement||n.result||n.question||"")});
+  });
+  var have = {};
+  items.forEach(function(i){ have[i.id]=1; });
+  var eitems = [];
+  DATA.edges.forEach(function(e){
+    if (!have[e.from] || !have[e.to]) return;
+    var st = EDGE_STYLE[e.relation] || {};
+    eitems.push({from:e.from, to:e.to, color:{color:st.color||"#a8a8a8"},
+      dashes:st.dashes||false, arrows:{to:{enabled:true, scaleFactor:0.7}},
+      label:(e.relation==="insufficient"?"? ":"")+
+            (e.resolved?"✓":""),
+      font:{color:"#9a938a", size:10, align:"top", strokeWidth:0},
+      smooth:{type:"curvedCW", roundness:0.08},
+      title: e.relation + (e.why ? " — " + e.why : "") +
+             (e.resolved ? " (resolved: "+e.resolved.note+")" : "")});
+  });
+  return {nodes:new vis.DataSet(items), edges:new vis.DataSet(eitems)};
+}
+
+var net = null;
+function redraw(){
+  var hier = document.getElementById("layout").value === "hier";
+  var opts = hier ? {
+    layout:{hierarchical:{direction:"UD", sortMethod:"directed",
+                          levelSeparation:320, nodeSpacing:170,
+                          treeSpacing:220, blockShifting:true,
+                          edgeMinimization:true, parentCentralization:true}},
+    physics:false, interaction:{hover:true}
+  } : {
+    layout:{hierarchical:false},
+    physics:{solver:"barnesHut",
+             barnesHut:{gravitationalConstant:-3200,
+                        springLength:210, springConstant:0.02,
+                        damping:0.35, avoidOverlap:0.6},
+             stabilization:{iterations:200},
+             maxVelocity:35, minVelocity:0.5},
+    interaction:{hover:true}
+  };
+  opts.edges = {color:{inherit:false}};
+  var d = buildNodes();
+  if (net) { net.setData(d); net.setOptions(opts); }
+  else {
+    net = new vis.Network(document.getElementById("net"), d, opts);
+    net.on("click", function(p){
+      var el = document.getElementById("detail");
+      el.textContent = "";
+      if (!p.nodes.length) {
+        var s = document.createElement("span");
+        s.className = "meta"; s.textContent = "click a node";
+        el.appendChild(s); return;
+      }
+      showDetail(DATA.nodes.find(function(x){return x.id===p.nodes[0];}));
+    });
+  }
+}
+function esc(s){
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+// link values are relative to the project root; rebase onto the html dir.
+// Scheme check runs on a control-char-stripped copy — browsers normalize
+// away \n etc. before parsing, so the raw string must never be trusted.
+function linkHref(v){
+  var collapsed = String(v).replace(/[\x00-\x20]+/g, "");
+  var m = collapsed.match(/^([a-z][a-z0-9+.-]*):/i);
+  if (m){
+    if (/^https?$/i.test(m[1])) return String(v).trim();
+    return null;                         // javascript:, file:, data:, ...
+  }
+  if (/[\x00-\x1f\x7f]/.test(v)) return null;     // control chars: reject
+  return (DATA.meta.base === "." ? "" : DATA.meta.base + "/") + v;
+}
+function kvLine(el, k, v){
+  var ks = document.createElement("span");
+  ks.className = "k"; ks.textContent = k + ":";
+  el.appendChild(ks); el.appendChild(document.createTextNode(" "));
+  if (k === "link"){
+    var href = linkHref(String(v));
+    if (href){
+      var a = document.createElement("a");
+      a.href = href; a.textContent = String(v);
+      el.appendChild(a);
+    } else {
+      el.appendChild(document.createTextNode(String(v)));
+    }
+  } else {
+    el.appendChild(document.createTextNode(v));
+  }
+  el.appendChild(document.createTextNode("\n"));
+}
+function showDetail(n){
+  var el = document.getElementById("detail");
+  el.textContent = "";
+  var nid = document.createElement("span");
+  nid.className = "nid"; nid.textContent = n.id;
+  el.appendChild(nid);
+  el.appendChild(document.createTextNode(" " + n.title + "\n"));
+  Object.keys(n).sort().forEach(function(k){
+    if (["kind","id","title"].indexOf(k)>=0 || n[k]==null || n[k]==="") return;
+    var v = typeof n[k]==="object" ? JSON.stringify(n[k]) : String(n[k]);
+    kvLine(el, k, v);
+  });
+  DATA.edges.forEach(function(e){
+    if (e.from===n.id || e.to===n.id){
+      var ks = document.createElement("span");
+      ks.className = "k";
+      var arrow = e.from===n.id ? "→ " : "← ";
+      var other = e.from===n.id ? e.to : e.from;
+      ks.textContent = arrow + e.relation;
+      el.appendChild(ks);
+      el.appendChild(document.createTextNode(
+        " " + other + (e.why ? " — " + e.why : "") + "\n"));
+    }
+  });
+}
+
+// focus a node; if it is filtered out, relax filters first and retry
+function focusNode(id){
+  var n = DATA.nodes.find(function(x){return x.id===id;});
+  if (!n || !net) return;
+  if (net.body.data.nodes.get(id)){
+    net.selectNodes([id]);
+    net.focus(id, {scale:1.1, animation:true});
+    showDetail(n);
+    return;
+  }
+  // node hidden by filters — reset them all, then retry once
+  document.getElementById("hideDone").checked = false;
+  document.getElementById("hideSup").checked = false;
+  document.getElementById("q").value = "";
+  document.querySelectorAll("#areas input")
+    .forEach(function(cb){ cb.checked = true; });
+  redraw();
+  if (net.body.data.nodes.get(id)){
+    net.selectNodes([id]);
+    net.focus(id, {scale:1.1, animation:true});
+  }
+  showDetail(n);   // detail panel works even if still invisible
+}
+
+// issues
+(function(){
+  var el = document.getElementById("issues"); el.innerHTML = "";
+  var all = DATA.issues.errors.map(function(x){return ["e",x];})
+            .concat(DATA.issues.warnings.map(function(x){return ["w",x];}));
+  if (!all.length) { el.innerHTML = '<div class="meta">no issues</div>'; return; }
+  all.forEach(function(pair){
+    var d = document.createElement("div");
+    d.tabIndex = 0;
+    var tag = pair[0]==="e" ? "ERR" : "WARN";
+    d.innerHTML = '<span class="tag '+pair[0]+'">'+tag+'</span>'+esc(pair[1]);
+    var go = function(){
+      var m = pair[1].match(/[CED]-\d+/);
+      if (m) focusNode(m[0]);
+    };
+    d.onclick = go;
+    d.onkeydown = function(ev){ if(ev.key==="Enter") go(); };
+    el.appendChild(d);
+  });
+})();
+
+// areas filter — build DOM nodes, never innerHTML with data strings
+(function(){
+  var set = {};
+  DATA.nodes.forEach(function(n){ if(n.area) set[n.area]=1; });
+  var el = document.getElementById("areas");
+  Object.keys(set).sort().forEach(function(a){
+    var l = document.createElement("label");
+    l.className = "f";
+    var cb = document.createElement("input");
+    cb.type = "checkbox"; cb.value = a; cb.checked = true;
+    l.appendChild(cb);
+    l.appendChild(document.createTextNode(" " + a));
+    el.appendChild(l);
+  });
+  el.addEventListener("change", redraw);   // delegated: covers dynamic inputs
+})();
+
+document.getElementById("meta").textContent =
+  "tx "+DATA.meta.last_tx+" · generated "+DATA.meta.generated;
+if (DATA.meta.synthetic) document.getElementById("banner").style.display="block";
+["q","hideDone","hideSup","layout"].forEach(function(id){
+  document.getElementById(id).addEventListener("input", redraw);
+  document.getElementById(id).addEventListener("change", redraw);
+});
+redraw();
+</script>
+</body>
+</html>

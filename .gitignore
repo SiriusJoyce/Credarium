@@ -1,0 +1,40 @@
+# Python & packaging
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+*.whl
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments & local secrets
+.venv/
+venv/
+.env
+.env.*
+*.pem
+*.key
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Credarium transient & backup files
+.credarium/graph.html
+.credarium/graph.online.html
+.credarium/lock
+.credarium/.export-in-progress.json
+.credarium/*.bak
+.credarium/*.bak.*
+*.crdm-rollback-backup-*/
+ro-crate-metadata.json
+
+# Internal planning notes (kept local)
+ROADMAP.md
