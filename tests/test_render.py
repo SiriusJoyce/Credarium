@@ -67,8 +67,9 @@ class TestRender(CrdmCase):
             title="a & b < c",
             statement="literal __CRDM_TITLE__ and __CRDM_LIB__")
         orig_basename = os.path.basename
+        real_dir = os.path.realpath(self.dir)
         def fake_basename(path):
-            if os.path.abspath(path) == os.path.abspath(self.dir):
+            if os.path.realpath(path) == real_dir:
                 return 'proj<script>&"t"'
             return orig_basename(path)
         with mock.patch("os.path.basename", side_effect=fake_basename):

@@ -1153,10 +1153,10 @@ class TestM2(CrdmCase):
             self.crdm(["link", e, "supports", c, "--strength", "weak"])
 
             orig_realpath = os.path.realpath
-            norm_link = os.path.normcase(os.path.abspath(inside_link))
+            norm_link = os.path.normcase(orig_realpath(inside_link))
 
             def _fake_realpath(p):
-                if os.path.normcase(os.path.abspath(p)) == norm_link:
+                if os.path.normcase(orig_realpath(p)) == norm_link:
                     return orig_realpath(secret)
                 return orig_realpath(p)
 
@@ -1391,11 +1391,11 @@ class TestM2(CrdmCase):
         orig_hash = crdm._hash_file
         fired = {"done": False, "proc_rc": None, "proc_err": ""}
         norm_graph = os.path.normcase(
-            os.path.abspath(os.path.join(self.dir, ".credarium", "graph.jsonl")))
+            os.path.realpath(os.path.join(self.dir, ".credarium", "graph.jsonl")))
 
         def _hooked_hash(path):
             if (not fired["done"]
-                    and os.path.normcase(os.path.abspath(path)) == norm_graph):
+                    and os.path.normcase(os.path.realpath(path)) == norm_graph):
                 fired["done"] = True
                 proc = subprocess.run(
                     [sys.executable, os.path.abspath(crdm.__file__),
@@ -1710,10 +1710,10 @@ class TestM2(CrdmCase):
 
             # Simulate locked old_alias on removal
             orig_rm = crdm._os_remove_retry
-            norm_old = os.path.normcase(os.path.abspath(old_alias))
+            norm_old = os.path.normcase(os.path.realpath(old_alias))
 
             def _locked_rm(p, *args, **kwargs):
-                if os.path.normcase(os.path.abspath(p)) == norm_old:
+                if os.path.normcase(os.path.realpath(p)) == norm_old:
                     raise PermissionError("locked old alias")
                 return orig_rm(p, *args, **kwargs)
 
@@ -1748,10 +1748,10 @@ class TestM2(CrdmCase):
         self.add_claim(title="C_new", statement="s_new")
 
         orig_aw = crdm._atomic_write_text
-        norm_ip_alias = os.path.normcase(os.path.abspath(ip_alias))
+        norm_ip_alias = os.path.normcase(os.path.realpath(ip_alias))
 
         def _locked_aw(p, text):
-            if os.path.normcase(os.path.abspath(p)) == norm_ip_alias:
+            if os.path.normcase(os.path.realpath(p)) == norm_ip_alias:
                 raise PermissionError("locked in-place alias")
             return orig_aw(p, text)
 
@@ -1998,20 +1998,20 @@ class TestM2(CrdmCase):
             orig_collect = crdm._collect_staged_relpaths
             orig_replace = crdm._os_replace_retry
             orig_restore = crdm._restore_file_bytes
-            norm_graph = os.path.normcase(os.path.abspath(graph_p))
-            norm_meta = os.path.normcase(os.path.abspath(meta_p))
+            norm_graph = os.path.normcase(os.path.realpath(graph_p))
+            norm_meta = os.path.normcase(os.path.realpath(meta_p))
 
             def _meta_first_order(stage_dir):
                 rps = orig_collect(stage_dir)
                 return sorted(rps, key=lambda p: (0 if p == "ro-crate-metadata.json" else 1, p))
 
             def _fail_graph_replace(src, dst, *args, **kwargs):
-                if os.path.normcase(os.path.abspath(dst)) == norm_graph:
+                if os.path.normcase(os.path.realpath(dst)) == norm_graph:
                     raise PermissionError("graph.jsonl held by reader")
                 return orig_replace(src, dst, *args, **kwargs)
 
             def _fail_meta_restore(path, raw):
-                if os.path.normcase(os.path.abspath(path)) == norm_meta:
+                if os.path.normcase(os.path.realpath(path)) == norm_meta:
                     raise PermissionError("ro-crate-metadata.json held by reader")
                 return orig_restore(path, raw)
 
@@ -2068,16 +2068,16 @@ class TestM2(CrdmCase):
 
         orig_aw = crdm._atomic_write_text
         orig_restore2 = crdm._restore_file_bytes
-        norm_ip_alias = os.path.normcase(os.path.abspath(ip_alias))
-        norm_ip_meta = os.path.normcase(os.path.abspath(ip_meta))
+        norm_ip_alias = os.path.normcase(os.path.realpath(ip_alias))
+        norm_ip_meta = os.path.normcase(os.path.realpath(ip_meta))
 
         def _fail_alias_write(p, text):
-            if os.path.normcase(os.path.abspath(p)) == norm_ip_alias:
+            if os.path.normcase(os.path.realpath(p)) == norm_ip_alias:
                 raise PermissionError("locked alias")
             return orig_aw(p, text)
 
         def _fail_ip_restore(p, raw):
-            if os.path.normcase(os.path.abspath(p)) == norm_ip_meta:
+            if os.path.normcase(os.path.realpath(p)) == norm_ip_meta:
                 raise PermissionError("locked meta rollback")
             return orig_restore2(p, raw)
 
@@ -2384,8 +2384,8 @@ class TestM2(CrdmCase):
             self.crdm(["decide", d, "--chosen", "stop", "--rationale", "done"])
 
             orig_replace = crdm._os_replace_retry
-            norm_graph = os.path.normcase(os.path.abspath(graph_p))
-            norm_journal = os.path.normcase(os.path.abspath(journal_p))
+            norm_graph = os.path.normcase(os.path.realpath(graph_p))
+            norm_journal = os.path.normcase(os.path.realpath(journal_p))
 
             # Point A: Ctrl+C right before first replacement (AFTER obsolete old.json removed)
             fired_a = {"done": False}
@@ -2415,7 +2415,7 @@ class TestM2(CrdmCase):
 
             # Point B: Ctrl+C BETWEEN graph.jsonl (tx 3) and journal.jsonl (tx 2)
             def _sigint_between_graph_and_journal(src, dst, *args, **kwargs):
-                if os.path.normcase(os.path.abspath(dst)) == norm_journal:
+                if os.path.normcase(os.path.realpath(dst)) == norm_journal:
                     raise KeyboardInterrupt()
                 return orig_replace(src, dst, *args, **kwargs)
 
@@ -2442,7 +2442,7 @@ class TestM2(CrdmCase):
             orig_restore = crdm._restore_file_bytes
 
             def _fail_graph_restore(path, raw):
-                if os.path.normcase(os.path.abspath(path)) == norm_graph:
+                if os.path.normcase(os.path.realpath(path)) == norm_graph:
                     raise PermissionError("graph.jsonl locked during rollback")
                 return orig_restore(path, raw)
 
@@ -2592,20 +2592,20 @@ class TestM2(CrdmCase):
             orig_replace = crdm._os_replace_retry
             orig_restore = crdm._restore_file_bytes
             orig_open = builtins.open
-            norm_graph = os.path.normcase(os.path.abspath(graph_p))
-            norm_meta = os.path.normcase(os.path.abspath(meta_p))
+            norm_graph = os.path.normcase(os.path.realpath(graph_p))
+            norm_meta = os.path.normcase(os.path.realpath(meta_p))
 
             def _meta_first(sd):
                 rps = orig_collect(sd)
                 return sorted(rps, key=lambda p: (0 if p == "ro-crate-metadata.json" else 1, p))
 
             def _fail_graph(src, dst, *args, **kwargs):
-                if os.path.normcase(os.path.abspath(dst)) == norm_graph:
+                if os.path.normcase(os.path.realpath(dst)) == norm_graph:
                     raise PermissionError("graph locked")
                 return orig_replace(src, dst, *args, **kwargs)
 
             def _fail_meta_rb(path, raw):
-                if os.path.normcase(os.path.abspath(path)) == norm_meta:
+                if os.path.normcase(os.path.realpath(path)) == norm_meta:
                     raise PermissionError("meta rollback locked")
                 return orig_restore(path, raw)
 
@@ -2889,8 +2889,8 @@ class TestM2(CrdmCase):
 
             orig_replace = crdm._os_replace_retry
             orig_remove = crdm._os_remove_retry
-            norm_graph = os.path.normcase(os.path.abspath(graph_p))
-            norm_old = os.path.normcase(os.path.abspath(old_alias))
+            norm_graph = os.path.normcase(os.path.realpath(graph_p))
+            norm_old = os.path.normcase(os.path.realpath(old_alias))
 
             # 1. Standalone: SIGINT right AFTER graph.jsonl replace succeeds
             fired1 = {"done": False}
@@ -2898,7 +2898,7 @@ class TestM2(CrdmCase):
             def _sigint_after_graph_replace(src, dst, *args, **kwargs):
                 res = orig_replace(src, dst, *args, **kwargs)
                 if (not fired1["done"]
-                        and os.path.normcase(os.path.abspath(dst)) == norm_graph):
+                        and os.path.normcase(os.path.realpath(dst)) == norm_graph):
                     fired1["done"] = True
                     raise KeyboardInterrupt()
                 return res
@@ -2923,7 +2923,7 @@ class TestM2(CrdmCase):
             def _sigint_after_old_remove(p, *args, **kwargs):
                 res = orig_remove(p, *args, **kwargs)
                 if (not fired2["done"]
-                        and os.path.normcase(os.path.abspath(p)) == norm_old):
+                        and os.path.normcase(os.path.realpath(p)) == norm_old):
                     fired2["done"] = True
                     raise KeyboardInterrupt()
                 return res
@@ -2946,15 +2946,15 @@ class TestM2(CrdmCase):
         self.add_claim(title="C_new", statement="tx 4")
 
         orig_aw = crdm._atomic_write_text
-        norm_ip_meta = os.path.normcase(os.path.abspath(ip_meta))
-        norm_ip_alias = os.path.normcase(os.path.abspath(ip_alias))
+        norm_ip_meta = os.path.normcase(os.path.realpath(ip_meta))
+        norm_ip_alias = os.path.normcase(os.path.realpath(ip_alias))
 
         for target_norm in (norm_ip_meta, norm_ip_alias):
             fired = {"done": False}
 
             def _sigint_after_aw(p, text, _tn=target_norm, _f=fired):
                 res = orig_aw(p, text)
-                if not _f["done"] and os.path.normcase(os.path.abspath(p)) == _tn:
+                if not _f["done"] and os.path.normcase(os.path.realpath(p)) == _tn:
                     _f["done"] = True
                     raise KeyboardInterrupt()
                 return res
@@ -3007,10 +3007,10 @@ class TestM2(CrdmCase):
                     "sys.path.insert(0, %r)\n"
                     "import credarium as crdm\n"
                     "orig = crdm._os_replace_retry\n"
-                    "target_rep = os.path.normcase(os.path.abspath(%r))\n"
+                    "target_rep = os.path.normcase(os.path.realpath(%r))\n"
                     "def hook(src, dst, *a, **kw):\n"
                     "    r = orig(src, dst, *a, **kw)\n"
-                    "    if os.path.normcase(os.path.abspath(dst)) == target_rep:\n"
+                    "    if os.path.normcase(os.path.realpath(dst)) == target_rep:\n"
                     "        with open(%r, 'w') as rf:\n"
                     "            rf.write('ready')\n"
                     "        time.sleep(30)\n"
@@ -3406,6 +3406,79 @@ class TestM2(CrdmCase):
         self.assertIn("supported:3(1 closed,1 paused)", claims_line)
         self.assertEqual(1, claims_line.count("supported:"))
         self.assertEqual(1, claims_line.count("contested:"))
+
+    def test_path_helpers_handle_symlink_alias_and_noop_normcase(self):
+        # macOS regression guard:
+        # 1. `/var` -> `/private/var` symlink aliases MUST compare equal in
+        #    `_same_path` and nest properly in `_is_subpath`, while
+        #    `_safe_crate_member_path` still rejects internal symlink/junction
+        #    redirections inside `crate_root`.
+        # 2. On case-insensitive POSIX filesystems (macOS APFS), `os.path.normcase`
+        #    is a no-op; refreshing after a case-only source rename MUST still
+        #    recognize the previously managed file and update on-disk casing.
+        import tempfile
+
+        real_proj = os.path.realpath(self.dir)
+        alias_root = os.path.join(os.path.dirname(real_proj), "_symlink_alias_root")
+        orig_realpath = os.path.realpath
+
+        def _alias_realpath(p):
+            ap = os.path.abspath(p)
+            if ap == alias_root or ap.startswith(alias_root + os.sep):
+                suffix = ap[len(alias_root):]
+                return real_proj + suffix
+            return orig_realpath(p)
+
+        with mock.patch("os.path.realpath", side_effect=_alias_realpath):
+            self.assertTrue(crdm._same_path(alias_root, real_proj))
+            self.assertTrue(crdm._is_subpath(
+                os.path.join(real_proj, "sub", "child"), alias_root))
+            self.assertTrue(crdm._is_subpath(
+                os.path.join(alias_root, "sub"), real_proj))
+
+        # Verify internal redirection inside crate_root is still rejected
+        with tempfile.TemporaryDirectory() as ws:
+            crate_dir = os.path.join(ws, "crate")
+            os.makedirs(os.path.join(crate_dir, "reports"))
+            os.makedirs(os.path.join(crate_dir, "other"))
+            fake_junc = os.path.join(crate_dir, "reports")
+            real_other = orig_realpath(os.path.join(crate_dir, "other"))
+            norm_junc = os.path.normcase(orig_realpath(fake_junc))
+
+            def _junc_realpath(p):
+                rp = orig_realpath(p)
+                if os.path.normcase(rp) == norm_junc:
+                    return real_other
+                if os.path.normcase(rp).startswith(norm_junc + os.sep):
+                    return real_other + rp[len(orig_realpath(fake_junc)):]
+                return rp
+
+            with mock.patch("os.path.realpath", side_effect=_junc_realpath):
+                with self.assertRaises(SystemExit):
+                    crdm._safe_crate_member_path(
+                        crate_dir, "reports/r.md", "staged export member")
+
+        # Case-only rename refresh when `os.path.normcase` is a no-op (macOS APFS)
+        os.makedirs(os.path.join(self.dir, "reports"), exist_ok=True)
+        p_init = os.path.join(self.dir, "reports", "CaseTest.csv")
+        p_upper = os.path.join(self.dir, "reports", "CASETEST.csv")
+        with open(p_init, "wb") as f:
+            f.write(b"x,y\n1,2\n")
+        if os.path.isfile(p_upper) and os.path.samefile(p_init, p_upper):
+            self.add_evidence(title="E_ci", result="ok",
+                              link="reports/CaseTest.csv")
+            with tempfile.TemporaryDirectory() as ws2:
+                crate_dir = os.path.join(ws2, "crate")
+                with mock.patch("os.path.normcase", side_effect=lambda p: p):
+                    self.crdm(["export", "rocrate", "--out", crate_dir,
+                               "--license", "CC0-1.0"])
+                    crdm._rename_case_only(p_init, p_upper)
+                    self.crdm(["export", "rocrate", "--out", crate_dir,
+                               "--license", "CC0-1.0"])
+                self.assertIn("CASETEST.csv",
+                              os.listdir(os.path.join(crate_dir, "reports")))
+                self.assertNotIn("CaseTest.csv",
+                                 os.listdir(os.path.join(crate_dir, "reports")))
 
 
 if __name__ == "__main__":

@@ -1603,7 +1603,7 @@ def cmd_set(args):
             new_path = _resolve_local_artifact(store.root, new_link)
             same_target = (new_link == old_link) or (
                 old_path is not None and new_path is not None
-                and os.path.normcase(old_path) == os.path.normcase(new_path)
+                and _same_path(old_path, new_path)
             )
             old_art = old.get("artifact")
             if same_target:
@@ -4704,14 +4704,101 @@ def _serialize_snapshot_text(store):
     return "\n".join(lines) + "\n"
 
 
+def _is_dir_case_insensitive(directory):
+    """Return True if the filesystem hosting `directory` is case-insensitive
+    (Windows NTFS/FAT, default macOS APFS/HFS+, or mounted case-insensitive
+    volumes). Strictly read-only: never creates temporary files."""
+    if os.name == "nt":
+        return True
+    d = os.path.realpath(os.path.abspath(directory))
+    while d and not os.path.exists(d):
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    if not d or not os.path.exists(d):
+        return sys.platform == "darwin"
+    try:
+        d_dev = os.stat(d).st_dev
+    except OSError:
+        return sys.platform == "darwin"
+    if os.path.isdir(d):
+        try:
+            for name in os.listdir(d):
+                swapped = name.swapcase()
+                if swapped != name:
+                    p1 = os.path.join(d, name)
+                    p2 = os.path.join(d, swapped)
+                    try:
+                        return os.path.exists(p2) and os.path.samefile(p1, p2)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+    cur = d
+    while cur:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        base = os.path.basename(cur)
+        swapped = base.swapcase()
+        if swapped != base:
+            try:
+                if os.stat(parent).st_dev != d_dev:
+                    break
+                alt = os.path.join(parent, swapped)
+                return os.path.exists(alt) and os.path.samefile(cur, alt)
+            except OSError:
+                pass
+        cur = parent
+    return sys.platform == "darwin"
+
+
+def _path_key(path, case_insensitive=False):
+    norm = os.path.normcase(path)
+    return norm.lower() if case_insensitive else norm
+
+
+def _same_lexical_path(a, b, case_insensitive=False):
+    """Compare two paths lexically without dereferencing symlinks/junctions."""
+    return _path_key(os.path.abspath(a), case_insensitive) == _path_key(
+        os.path.abspath(b), case_insensitive
+    )
+
+
+def _is_lexical_subpath(path, parent, case_insensitive=False):
+    ap = _path_key(os.path.abspath(path), case_insensitive)
+    aparent = _path_key(os.path.abspath(parent), case_insensitive)
+    try:
+        rel = os.path.relpath(ap, aparent)
+    except ValueError:
+        return False
+    parts = [p for p in rel.replace("\\", "/").split("/") if p not in ("", ".")]
+    return not parts or parts[0] != ".."
+
+
 def _same_path(a, b):
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    ra = os.path.realpath(os.path.abspath(a))
+    rb = os.path.realpath(os.path.abspath(b))
+    if os.path.exists(ra) and os.path.exists(rb):
+        try:
+            return os.path.samefile(ra, rb)
+        except OSError:
+            pass
+    ci = _is_dir_case_insensitive(ra)
+    return _path_key(ra, ci) == _path_key(rb, ci)
 
 
 def _is_subpath(path, parent):
-    """Return True if `path` is equal to or nested inside `parent`."""
+    """Return True if `path` is equal to or nested inside `parent` (resolving
+    symlinks such as macOS `/var` -> `/private/var`)."""
+    rp = os.path.realpath(os.path.abspath(path))
+    rparent = os.path.realpath(os.path.abspath(parent))
+    if _is_dir_case_insensitive(rparent):
+        rp = _path_key(rp, True)
+        rparent = _path_key(rparent, True)
     try:
-        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(parent))
+        rel = os.path.relpath(rp, rparent)
     except ValueError:
         return False
     parts = [p for p in rel.replace("\\", "/").split("/") if p not in ("", ".")]
@@ -4720,8 +4807,10 @@ def _is_subpath(path, parent):
 
 def _store_export_fingerprint(store):
     """One-way fingerprint identifying this source store without leaking paths."""
+    real_root = os.path.realpath(store.root)
+    ci = _is_dir_case_insensitive(real_root)
     raw = "%s\0%s" % (
-        os.path.normcase(os.path.realpath(store.root)),
+        _path_key(real_root, ci),
         store.meta.get("created") or "",
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
@@ -4761,11 +4850,13 @@ def _safe_crate_member_path(crate_root, rel_posix, label, single_segment=False):
         die("refusing to export into %s: unsafe path %r in %s"
             % (crate_root, rel_posix, label))
     abs_root = os.path.abspath(crate_root)
+    ci = _is_dir_case_insensitive(abs_root)
     if os.path.islink(abs_root):
         die("refusing to export into symlink target %s (%s)"
             % (crate_root, label))
     cand = os.path.abspath(os.path.join(abs_root, *parts))
-    if not _is_subpath(cand, abs_root) or _same_path(cand, abs_root):
+    if (not _is_lexical_subpath(cand, abs_root, ci)
+            or _same_lexical_path(cand, abs_root, ci)):
         die("refusing to export into %s: path %r escapes crate root in %s"
             % (crate_root, rel_posix, label))
     if os.path.islink(cand):
@@ -4773,19 +4864,21 @@ def _safe_crate_member_path(crate_root, rel_posix, label, single_segment=False):
             "file in %s" % (crate_root, rel_posix, label))
     real_root = os.path.realpath(abs_root)
     real_cand = os.path.realpath(cand)
-    if not _is_subpath(real_cand, real_root) or _same_path(real_cand, real_root):
+    if (not _is_lexical_subpath(real_cand, real_root, ci)
+            or _same_lexical_path(real_cand, real_root, ci)):
         die("refusing to export into %s: resolved path %r escapes crate root "
             "in %s" % (crate_root, rel_posix, label))
     if os.path.exists(cand):
         expected_cand = os.path.normpath(
             os.path.join(real_root, os.path.relpath(cand, abs_root)))
-        if not _same_path(real_cand, expected_cand):
+        if not _same_lexical_path(real_cand, expected_cand, ci):
             die("refusing to export into %s: target path %r resolves via "
                 "symlink or junction in %s" % (crate_root, rel_posix, label))
     # Verify no intermediate parent directory inside crate_root is a symlink
     # or Windows junction / reparse point redirecting anywhere else.
     cur = os.path.dirname(cand)
-    while cur and not _same_path(cur, abs_root) and _is_subpath(cur, abs_root):
+    while (cur and not _same_lexical_path(cur, abs_root, ci)
+           and _is_lexical_subpath(cur, abs_root, ci)):
         if os.path.islink(cur):
             die("refusing to export into %s: parent symlink %s in %s"
                 % (crate_root, cur, label))
@@ -4793,9 +4886,9 @@ def _safe_crate_member_path(crate_root, rel_posix, label, single_segment=False):
             real_cur = os.path.realpath(cur)
             expected_cur = os.path.normpath(
                 os.path.join(real_root, os.path.relpath(cur, abs_root)))
-            if (not _is_subpath(real_cur, real_root)
-                    or _same_path(real_cur, real_root)
-                    or not _same_path(real_cur, expected_cur)):
+            if (not _is_lexical_subpath(real_cur, real_root, ci)
+                    or _same_lexical_path(real_cur, real_root, ci)
+                    or not _same_lexical_path(real_cur, expected_cur, ci)):
                 die("refusing to export into %s: parent path %s resolves "
                     "outside crate root or via symlink/junction in %s"
                     % (crate_root, cur, label))
@@ -4869,8 +4962,10 @@ def _is_same_source_standalone_export(crate_root, store):
 def _export_target_lock(crate_root, wait=5.0):
     """Process-exclusive OS lock keyed by target `crate_root` path (placed in
     the system temp dir so neither `crate_root` nor its parent is polluted)."""
+    real_crate = os.path.realpath(os.path.abspath(crate_root))
+    ci = _is_dir_case_insensitive(real_crate)
     key = hashlib.sha256(
-        os.path.normcase(os.path.abspath(crate_root)).encode("utf-8")
+        _path_key(real_crate, ci).encode("utf-8")
     ).hexdigest()[:24]
     lock_path = os.path.join(tempfile.gettempdir(), "crdm-export-%s.lock" % key)
     f = open(lock_path, "a+b")
@@ -4922,10 +5017,11 @@ def _export_target_lock(crate_root, wait=5.0):
 def _check_alias_evidence_collision(store, custom_basename):
     """Reject export if `ro-crate-metadata.json` or a custom JSON alias
     collides with any project-local evidence path or storage file."""
+    ci = _is_dir_case_insensitive(store.root)
     check_names = [("ro-crate-metadata.json", "ro-crate-metadata.json")]
     if custom_basename and custom_basename != "ro-crate-metadata.json":
         check_names.append((custom_basename, custom_basename))
-    norm_checks = {os.path.normcase(name): label for name, label in check_names}
+    norm_checks = {_path_key(name, ci): label for name, label in check_names}
     for nid in sorted(store.nodes):
         n = store.nodes[nid]
         if n["type"] != "evidence" or not n.get("link"):
@@ -4933,18 +5029,19 @@ def _check_alias_evidence_collision(store, custom_basename):
         rel_posix, _ = _rocrate_relpath(store.root, n["link"])
         if not rel_posix:
             continue
-        if os.path.normcase(rel_posix) in norm_checks:
+        rel_key = _path_key(rel_posix, ci)
+        if rel_key in norm_checks:
             die("refusing to export: metadata filename %r collides with "
                 "evidence %s file %r; choose a different --out filename or "
-                "directory" % (norm_checks[os.path.normcase(rel_posix)],
-                               nid, rel_posix))
+                "directory" % (norm_checks[rel_key], nid, rel_posix))
 
 
 def _check_path_conflicts(crate_root, planned_relpaths, allowed_files):
     """Verify every planned/staged file stays strictly inside `crate_root`
     (no symlink/junction escapes) and never collides with an unmanaged file,
     a directory, or a regular file blocking a parent directory component."""
-    norm_allowed = {os.path.normcase(p) for p in allowed_files}
+    ci = _is_dir_case_insensitive(crate_root)
+    norm_allowed = {_path_key(p, ci) for p in allowed_files}
     for rp in planned_relpaths:
         dst = _safe_crate_member_path(crate_root, rp, "staged export member")
         parts = [p for p in rp.split("/") if p]
@@ -4962,7 +5059,7 @@ def _check_path_conflicts(crate_root, planned_relpaths, allowed_files):
             if os.path.isdir(dst):
                 die("refusing to export: destination %s exists as a directory"
                     % dst)
-            if os.path.normcase(rp) not in norm_allowed:
+            if _path_key(rp, ci) not in norm_allowed:
                 die("refusing to overwrite existing unmanaged file in export "
                     "target: %s; choose a new empty directory" % dst)
 
@@ -5921,7 +6018,11 @@ def _collect_inplace_evidence_expectations(store, cand_crate):
             expectations[fp] = (
                 ent.get("sha256"), int(ent.get("contentSize", -1))
             )
-    norm_seen = {os.path.normcase(os.path.abspath(p)) for p in expectations}
+    ci = _is_dir_case_insensitive(store.root)
+    norm_seen = {
+        _path_key(os.path.realpath(os.path.abspath(p)), ci)
+        for p in expectations
+    }
     for nid in sorted(store.nodes):
         n = store.nodes[nid]
         if n["type"] != "evidence" or not n.get("link"):
@@ -5934,9 +6035,10 @@ def _collect_inplace_evidence_expectations(store, cand_crate):
         ev_ent = by_id.get("#" + nid) or {}
         if ev_ent.get("crdm:artifactStatus") == "missing":
             fp = os.path.join(store.root, *rel_posix.split("/"))
-            if os.path.normcase(os.path.abspath(fp)) not in norm_seen:
+            fp_key = _path_key(os.path.realpath(os.path.abspath(fp)), ci)
+            if fp_key not in norm_seen:
                 expectations[fp] = None
-                norm_seen.add(os.path.normcase(os.path.abspath(fp)))
+                norm_seen.add(fp_key)
     return expectations
 
 
@@ -5952,8 +6054,9 @@ def _publish_staged_into_existing(stage_dir, crate_root, staged_relpaths,
     checked through `_safe_crate_member_path()` before directory creation or
     writing. Pre-export copies of files about to be overwritten/deleted are
     persisted BEFORE first mutation so even SIGKILL leaves recoverable bytes."""
+    ci = _is_dir_case_insensitive(crate_root)
     allowed_norm = {
-        os.path.normcase(p) for p in (allowed_overwrite or ())
+        _path_key(p, ci) for p in (allowed_overwrite or ())
     }
     staged_files = []
     for rel_posix in staged_relpaths:
@@ -5964,19 +6067,19 @@ def _publish_staged_into_existing(stage_dir, crate_root, staged_relpaths,
             die("internal export error: staged file missing: %s" % rel_posix)
         staged_files.append((src_f, dst_f, rel_posix))
 
-    keep_norm = {os.path.normcase(p) for p in new_managed_relpaths}
-    keep_norm.add(os.path.normcase("ro-crate-metadata.json"))
+    keep_norm = {_path_key(p, ci) for p in new_managed_relpaths}
+    keep_norm.add(_path_key("ro-crate-metadata.json", ci))
     if custom_basename:
-        keep_norm.add(os.path.normcase(custom_basename))
+        keep_norm.add(_path_key(custom_basename, ci))
     obsolete = []
     for rp in sorted(prev_managed):
-        if os.path.normcase(rp) not in keep_norm:
+        if _path_key(rp, ci) not in keep_norm:
             obsolete.append((
                 _safe_crate_member_path(crate_root, rp, "crdm:managedFiles"),
                 rp,
             ))
     if (prev_alias and prev_alias != "ro-crate-metadata.json"
-            and os.path.normcase(prev_alias) not in keep_norm):
+            and _path_key(prev_alias, ci) not in keep_norm):
         obsolete.append((
             _safe_crate_member_path(
                 crate_root, prev_alias, "crdm:exportAlias", single_segment=True),
@@ -5992,7 +6095,7 @@ def _publish_staged_into_existing(stage_dir, crate_root, staged_relpaths,
             with open(fp, "rb") as df:
                 pre_backup_items.append((fp, rp, df.read()))
     for src_f, dst_f, rel_posix in staged_files:
-        if os.path.normcase(rel_posix) in allowed_norm and os.path.isfile(dst_f):
+        if _path_key(rel_posix, ci) in allowed_norm and os.path.isfile(dst_f):
             actual_rel, _ = _canonical_on_disk_relpath(crate_root, rel_posix)
             actual_p = os.path.join(crate_root, *actual_rel.split("/"))
             with open(actual_p, "rb") as bf:
@@ -6062,7 +6165,7 @@ def _publish_staged_into_existing(stage_dir, crate_root, staged_relpaths,
                 os.makedirs(d, exist_ok=True)
                 created_dirs.append(d)
 
-            if os.path.normcase(rel_posix) in allowed_norm:
+            if _path_key(rel_posix, ci) in allowed_norm:
                 existed = os.path.exists(dst_f)
                 if existed:
                     actual_rel, _ = _canonical_on_disk_relpath(
