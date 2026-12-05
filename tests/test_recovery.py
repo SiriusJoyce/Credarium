@@ -512,6 +512,7 @@ class TestRecovery(CrdmCase):
         self.assertIn("1 -> 2", out_up)
         self.assertEqual(2, self.store().meta["version"])
         self.crdm(["retire", d, "--note", "archive after upgrade"])
+        self.crdm(["link", e, "supports", c, "--strength", "strong"])
         self.crdm(["fold", c, "--note", "fold after upgrade"])
         self.crdm(["check", "--deep"], expect=0)
 

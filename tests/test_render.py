@@ -94,6 +94,10 @@ class TestRender(CrdmCase):
             'if (hideDone && (n.inquiry === "closed" || n.status === "retired")) return;',
             tpl)
         self.assertNotIn('hideDone && (n.superseded_by', tpl)
+        self.assertIn('id="hideFold"', tpl)
+        self.assertIn('if (hideFold && FOLDED_MEMBERS[n.id]) return;', tpl)
+        self.assertIn('class="legend"', tpl)
+        self.assertIn('nodeLinkBtn(other)', tpl)
         # wrapTitle must run BEFORE esc(), then escape each wrapped line
         self.assertIn('wrapTitle(n.title || "", 20).split("\\n").map(esc)', tpl)
         self.assertNotIn('wrapTitle(esc(', tpl)
@@ -116,6 +120,18 @@ class TestRender(CrdmCase):
             res = subprocess.run(["node", "-e", js], capture_output=True,
                                  text=True)
             self.assertEqual(0, res.returncode, res.stderr)
+
+    def test_render_embeds_folds_and_formats_artifacts(self):
+        c_root = self.add_claim(title="RootClaim", statement="root")
+        e_sub = self.add_evidence(title="ExclusiveEv", result="ok")
+        self.crdm(["link", e_sub, "supports", c_root, "--strength", "strong"])
+        self.crdm(["fold", c_root, "--note", "settled"])
+        self.crdm(["render"])
+        p = os.path.join(self.dir, ".credarium", "graph.html")
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('"folds": {"%s":' % c_root, html)
+        self.assertIn('"%s"' % e_sub, html)
 
 
 if __name__ == "__main__":

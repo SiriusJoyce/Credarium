@@ -13,9 +13,9 @@ Keep the research state usable across sessions: what is claimed, what evidence e
 
 ## Work in the research project
 
-Run commands from the target research project, where the CLI finds `.credarium/` in the current directory or an ancestor. Resolve the absolute path to the bundled `credarium.py` first. Below, `crdm` means that script invoked with an available Python >=3.9 interpreter, such as `py -3 -X utf8` on Windows or `python3` elsewhere (or the installed `credarium` / `crdm` CLI); do not assume a `crdm` alias exists.
+Run commands from the target research project, where the CLI finds `.credarium/` in the current directory or an ancestor. Prefer an isolated CLI install (`uv tool install -e <path>`, `pipx install -e <path>`, or `pip install --no-build-isolation -e <path>` offline); otherwise resolve the absolute path to the bundled `credarium.py` first. Below, `crdm` means that CLI or script invoked with an available Python >=3.9 interpreter, such as `py -3 -X utf8` on Windows or `python3` elsewhere; do not assume a `crdm` alias exists.
 
-For an existing graph, start the relevant review or update with `crdm view`, optionally `--area NAME`. Use `show`, `why`, `impact`, or `search` for the nodes needed by the task. Initialize a graph with `crdm init` when adopting credarium is part of the request; `--synthetic` marks fictional examples.
+For an existing graph, start the relevant review or update with `crdm view`, optionally `--area NAME`. Use `show`, `why`, `impact`, or `search` (which matches node text, `link`, `tags`, `area`, and edge `why`) for the nodes needed by the task. Initialize a graph with `crdm init` when adopting credarium is part of the request; `init` also appends a guarded block to `AGENTS.md` unless `--no-agents-md` is passed, and `--synthetic` marks fictional examples.
 
 A progress review reads records. Update records when requested or as part of authorized research work. Recording a decision does not itself authorize a new experiment or a change to scientific criteria.
 

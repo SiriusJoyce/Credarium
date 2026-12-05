@@ -98,7 +98,8 @@ class TestE2E(CrdmCase):
         spec.loader.exec_module(mod)
         with tempfile.TemporaryDirectory() as d:
             res = mod.run_demo(d, quiet=True)
-            self.assertEqual("ok", res["day1_check"].strip())
+            self.assertTrue(res["day1_check"].strip().startswith("ok"))
+            self.assertIn("replayed", res["day1_check"])
             self.assertIn("decisions in effect", res["day1_view"])
             self.assertIn("继续全基线", res["day1_view"])
             # Day 2: upstream evidence superseded -> stale resolution + decision review
@@ -108,7 +109,8 @@ class TestE2E(CrdmCase):
             self.assertIn("E-005", res["day2_view"])
             self.assertIn("E-006", res["day2_view"])
             # After explicit human/agent review -> clean graph + offline HTML
-            self.assertEqual("ok", res["final_check"].strip())
+            self.assertTrue(res["final_check"].strip().startswith("ok"))
+            self.assertIn("replayed", res["final_check"])
             self.assertIn("D-002", res["final_view"])
             self.assertIn("暂停门控方向", res["final_view"])
             self.assertTrue(os.path.exists(

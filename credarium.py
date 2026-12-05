@@ -1314,10 +1314,16 @@ def cmd_init(args):
         meta["license"] = args.license
     with store.locked():
         store.commit([{"op": "put", "rec": meta, "prev": None}], "init")
-    _write_agent_block(root)
+    if not getattr(args, "no_agents_md", False):
+        agents_action = _write_agent_block(root)
+    else:
+        agents_action = None
     print("initialized %s%s" % (cdir, " [synthetic]" if args.synthetic else ""))
-    print("tip: add .credarium/lock, .credarium/graph*.html, "
-          ".credarium/*.bak, .credarium/*.bak.* to .gitignore")
+    if agents_action:
+        print("%s AGENTS.md (guarded credarium block)" % agents_action)
+    print("tip: add .credarium/lock, .credarium/.export-in-progress.json, "
+          ".credarium/graph*.html, .credarium/*.bak, .credarium/*.bak.*, "
+          "*.crdm-rollback-backup-*/ to .gitignore")
 
 
 def cmd_upgrade(args):
@@ -1499,6 +1505,8 @@ def cmd_add_json(args):
         tx = store.commit(ops, "add --json-file", args.note)
     print("batch committed: %d nodes, %d edges (tx %d)"
           % (len(recs), len(erecs), tx))
+    if refs:
+        print("refs: " + ", ".join("%s->%s" % (k, v) for k, v in refs.items()))
 
 
 def cmd_link(args):
@@ -2385,6 +2393,10 @@ def cmd_fold(args):
         if args.id in fmap:
             die("%s is already hidden inside folded %s"
                 % (args.id, fmap[args.id]))
+        if store.meta.get("version", FORMAT_VERSION) < 2:
+            die("store is format version 1: fold requires format version 2; "
+                "run `crdm upgrade` to upgrade this store to format version 2 "
+                "first")
         if args.members is not None:
             raw_ids = [x.strip() for x in args.members.split(",") if x.strip()]
             members = []
@@ -2405,8 +2417,14 @@ def cmd_fold(args):
                         % (mid, fmap[mid]))
                 members.append(mid)
             members.sort()
+            if not members:
+                die("fold --members must specify at least one member ID")
         else:
             members = _discover_fold_members(store, args.id)
+            if not members:
+                die("nothing exclusive to fold under %s (0 exclusive upstream "
+                    "members; upstream nodes may be shared with other active "
+                    "nodes or none exist)" % args.id)
         folds[args.id] = {
             "members": members, "note": args.note, "at": now_iso(),
         }
@@ -2858,7 +2876,30 @@ def cmd_check(args):
         for w in warnings:
             print("- %s" % w)
     if not errors and not warnings:
-        print("ok")
+        if args.deep or getattr(args, "artifacts", False) or getattr(args, "verbose", False):
+            parts = [
+                "%d nodes" % len(store.nodes),
+                "%d edges" % len(store.edges),
+                "%d tx%s" % (store.last_tx(), " replayed" if args.deep else ""),
+            ]
+            if args.deep or getattr(args, "artifacts", False):
+                total_local = 0
+                verified_local = 0
+                for n in store.nodes.values():
+                    if _is_superseded(n) or n["type"] != "evidence":
+                        continue
+                    link = n.get("link")
+                    if not link or _is_remote_link(link):
+                        continue
+                    total_local += 1
+                    art = n.get("artifact")
+                    if isinstance(art, dict) and art.get("sha256"):
+                        verified_local += 1
+                parts.append("%d/%d local artifacts sha256 verified"
+                             % (verified_local, total_local))
+            print("ok (%s)" % ", ".join(parts))
+        else:
+            print("ok")
     sys.exit(1 if errors else 0)
 
 
@@ -2997,6 +3038,36 @@ def cmd_rebuild(args):
 
 # ------------------------------------------------------------------ show ----
 
+def _fmt_edge_details(store, e):
+    """Format `[strength]`, ` — why`, and `(resolved...)` suffixes for an edge."""
+    res_s = ""
+    if e.get("resolved"):
+        r = e["resolved"]
+        by_ids = _resolved_by_ids(e)
+        by_s = (" by %s" % ", ".join("`%s`" % b for b in by_ids)
+                if by_ids else "")
+        stales = _stale_resolved_infos(store, e)
+        stale_s = ""
+        if stales:
+            bits = [
+                ("`%s` → `%s`" % (bid, lat) if lat
+                 else "missing `%s`" % bid)
+                for bid, lat in stales
+            ]
+            stale_s = " [STALE: %s]" % ", ".join(bits)
+        res_s = " (resolved%s%s: %s)" % (by_s, stale_s, r["note"])
+    str_s = " [%s]" % e["strength"] if e.get("strength") else ""
+    why_s = (" — " + e["why"] + res_s) if e.get("why") else res_s
+    return str_s + why_s
+
+
+def _short_text(s, limit=100):
+    s = " ".join(str(s).split())
+    if len(s) <= limit:
+        return s
+    return s[:limit - 1].rstrip() + "…"
+
+
 def cmd_show(args):
     store = _load()
     n = store.node(args.id)
@@ -3016,31 +3087,13 @@ def cmd_show(args):
     if ins:
         print("\n### incoming\n")
         for e in sorted(ins, key=lambda x: (x["relation"], x["from"])):
-            extra = ""
-            if e.get("resolved"):
-                r = e["resolved"]
-                by_ids = _resolved_by_ids(e)
-                by_s = (" by %s" % ", ".join("`%s`" % b for b in by_ids)
-                        if by_ids else "")
-                stales = _stale_resolved_infos(store, e)
-                stale_s = ""
-                if stales:
-                    bits = [
-                        ("`%s` → `%s`" % (bid, lat) if lat
-                         else "missing `%s`" % bid)
-                        for bid, lat in stales
-                    ]
-                    stale_s = " [STALE: %s]" % ", ".join(bits)
-                extra = " (resolved%s%s: %s)" % (by_s, stale_s, r["note"])
-            print("- `%s` -%s-> this%s%s"
-                  % (e["from"], e["relation"],
-                     " [%s]" % e["strength"] if e.get("strength") else "",
-                     (" — " + e["why"] + extra) if e.get("why") else extra))
+            print("- `%s` -%s-> this%s"
+                  % (e["from"], e["relation"], _fmt_edge_details(store, e)))
     if outs:
         print("\n### outgoing\n")
         for e in sorted(outs, key=lambda x: (x["relation"], x["to"])):
-            extra = " — " + e["why"] if e.get("why") else ""
-            print("- this -%s-> `%s`%s" % (e["relation"], e["to"], extra))
+            print("- this -%s-> `%s`%s"
+                  % (e["relation"], e["to"], _fmt_edge_details(store, e)))
 
 
 def cmd_why(args):
@@ -3066,6 +3119,7 @@ def cmd_why(args):
                 continue
             mark = {"supports": "+", "refutes": "−",
                     "insufficient": "?"}[e["relation"]]
+            str_s = " [%s]" % e["strength"] if e.get("strength") else ""
             res = ""
             if e.get("resolved"):
                 stales = _stale_resolved_infos(store, e)
@@ -3074,9 +3128,19 @@ def cmd_why(args):
                         bid for bid, _ in stales)
                 else:
                     res = " (resolved)"
-            print("%s%s `%s` %s — %s%s"
+            detail = e.get("why") or ""
+            if not detail:
+                sn = store.nodes.get(e["from"])
+                if sn:
+                    body = sn.get("result") or sn.get("statement") or ""
+                    if body:
+                        detail = "%s: %s" % (sn["title"], _short_text(body, 100))
+                    else:
+                        detail = sn["title"]
+            tail = (" — " + detail) if detail else ""
+            print("%s%s `%s` %s%s%s%s"
                   % ("  " * depth, mark, e["from"], e["relation"],
-                     e.get("why") or "", res))
+                     str_s, tail, res))
             if e["from"] not in seen and depth < 6:
                 seen.add(e["from"])
                 if e["from"] in store.nodes \
@@ -3089,7 +3153,7 @@ def cmd_why(args):
 def cmd_impact(args):
     store = _load()
     n = store.node(args.id)
-    print("受影响 ≠ 自动失效；请逐项复核。\n")
+    print("Affected != automatically invalidated; review each item explicitly.\n")
     # Build reverse index of resolved.by -> edges so impact captures claims
     # whose objection resolution relies on this node
     resolved_by_edges = {}
@@ -3197,13 +3261,30 @@ def cmd_list(args):
 def cmd_search(args):
     store = _load()
     q = args.query.lower()
+    text_fields = (
+        "title", "statement", "result", "question", "scope",
+        "limits", "rationale", "link", "area",
+    )
     hits = []
     for n in store.nodes.values():
-        for f in ("title", "statement", "result", "question", "scope"):
+        matched = None
+        for f in text_fields:
             v = n.get(f)
             if isinstance(v, str) and q in v.lower():
-                hits.append((n["id"], f, n["title"]))
+                matched = f
                 break
+        if matched is None:
+            tags = n.get("tags") or []
+            if any(isinstance(t, str) and q in t.lower() for t in tags):
+                matched = "tags"
+        if matched is None:
+            for e in store.incoming(n["id"]) + store.outgoing(n["id"]):
+                w = e.get("why")
+                if isinstance(w, str) and q in w.lower():
+                    matched = "edge.why"
+                    break
+        if matched is not None:
+            hits.append((n["id"], matched, n["title"]))
     for nid, f, t in sorted(hits):
         print("- `%s` %s (match: %s)" % (nid, t, f))
     if not hits:
@@ -3237,6 +3318,47 @@ def _sort_urgent_recent(nodes, urgency_fn):
     out.sort(key=lambda x: x.get("updated") or "", reverse=True)
     out.sort(key=urgency_fn)
     return out
+
+
+def _direct_blockers(store, cid):
+    """Count unresolved refutes, unresolved insufficient, and stale resolutions
+    directly on `cid` (and its own folded members if `cid` is a fold root)."""
+    folds = _folds(store)
+    targets = [cid]
+    finfo = folds.get(cid)
+    if isinstance(finfo, dict):
+        for mid in finfo.get("members") or []:
+            if mid != cid and mid in store.nodes:
+                targets.append(mid)
+    n_ref = n_ins = n_stale = 0
+    seen_edges = set()
+    for cur in targets:
+        for e in store.incoming(cur):
+            ek = edge_key(e)
+            if ek in seen_edges:
+                continue
+            rel = e["relation"]
+            if rel in REL_RESOLVABLE:
+                seen_edges.add(ek)
+                if not e.get("resolved"):
+                    if rel == "refutes":
+                        n_ref += 1
+                    else:
+                        n_ins += 1
+                elif _stale_resolved_info(store, e) is not None:
+                    n_stale += 1
+    return n_ref, n_ins, n_stale
+
+
+def _fmt_blocker_bits(nr, ni, ns):
+    bits = []
+    if nr:
+        bits.append("−%d!" % nr)
+    if ni:
+        bits.append("?%d!" % ni)
+    if ns:
+        bits.append("stale:%d" % ns)
+    return bits
 
 
 def _transitive_blockers(store, cid):
@@ -3487,6 +3609,8 @@ def cmd_map(args):
     if top_claims:
         blocker_map = {c["id"]: _transitive_blockers(store, c["id"])
                        for c in top_claims}
+        direct_map = {c["id"]: _direct_blockers(store, c["id"])
+                      for c in top_claims}
         def top_urg(c):
             nr, ni, ns = blocker_map[c["id"]]
             proj = fold_projs.get(c["id"])
@@ -3495,15 +3619,20 @@ def cmd_map(args):
                     -(nr + ni + ns))
         items = []
         for c in _sort_urgent_recent(top_claims, top_urg):
-            nr, ni, ns = blocker_map[c["id"]]
-            b_bits = []
-            if nr:
-                b_bits.append("−%d!" % nr)
-            if ni:
-                b_bits.append("?%d!" % ni)
-            if ns:
-                b_bits.append("stale:%d" % ns)
-            blk = "blockers: %s" % " ".join(b_bits) if b_bits else "clear"
+            tr, ti, ts = blocker_map[c["id"]]
+            dr, di, ds = direct_map[c["id"]]
+            ur, ui, us = max(0, tr - dr), max(0, ti - di), max(0, ts - ds)
+            d_bits = _fmt_blocker_bits(dr, di, ds)
+            u_bits = _fmt_blocker_bits(ur, ui, us)
+            if d_bits and u_bits:
+                blk = "blockers: %s (+%s upstream)" % (
+                    " ".join(d_bits), " ".join(u_bits))
+            elif d_bits:
+                blk = "blockers: %s" % " ".join(d_bits)
+            elif u_bits:
+                blk = "blockers: %s (upstream)" % " ".join(u_bits)
+            else:
+                blk = "clear"
             proj = fold_projs.get(c["id"])
             fld = ""
             if proj:
@@ -3594,7 +3723,10 @@ def cmd_map(args):
         ]
         blocks.append((4, "areas", False, "## areas\n", items))
 
-    footer = "\n---\nuse `crdm view` for frontier or `crdm focus ID` to expand · "
+    footer = (
+        "\n---\nblockers: −=refutes ?=insufficient !=unresolved · "
+        "use `crdm view` for frontier or `crdm focus ID` to expand · "
+    )
     body = _emit_budgeted_blocks(blocks, args.max_chars, all_flag=args.all,
                                  footer_note=footer)
     sys.stdout.write(body)
@@ -3624,9 +3756,12 @@ def cmd_focus(args):
     blocks = []
     # Header + target full detail
     hdr_lines = ["# focus `%s` %s\n" % (tid, target["title"])]
-    hdr_lines.append("- type: %s · status/verdict: %s"
-                     % (target["type"], _verdict(target)))
-    skip = {"kind", "id", "type", "title", "created", "updated"}
+    primary_key = {"claim": "verdict", "decision": "status",
+                   "evidence": "ekind"}.get(target["type"], "status")
+    primary_lbl = "kind" if primary_key == "ekind" else primary_key
+    hdr_lines.append("- type: %s · %s: %s"
+                     % (target["type"], primary_lbl, _verdict(target)))
+    skip = {"kind", "id", "type", "title", "created", "updated", primary_key}
     for k in sorted(target):
         if k in skip or target[k] in (None, [], ""):
             continue
@@ -4034,7 +4169,7 @@ def cmd_view(args):
                     src = store.nodes.get(e["from"])
                     sup = (" (superseded → `%s`)" % store.latest_id(e["from"])
                            if src and _is_superseded(src) else "")
-                    it.append("  - informs `%s` [%s]%s"
+                    it.append("  - informed by `%s` [%s]%s"
                               % (e["from"], _verdict(src) if src else "?", sup))
             for sb in _decision_stale_bases(store, d["id"]):
                 it.append("  - needs review: %s" % sb)
@@ -4075,6 +4210,13 @@ def cmd_view(args):
             p = store.nodes[pid]
             flag = " `assumed`" if p.get("assumed") else ""
             sc = " — scope: %s" % p["scope"] if p.get("scope") else ""
+            if pid in hot_ids:
+                line = ("- `%s` %s [%s]%s%s (see contested above)"
+                        % (pid, p["title"], p.get("verdict", "?"), flag, sc))
+                compact = "- `%s` %s [%s] (premise; see above)" % (
+                    pid, p["title"], p.get("verdict", "?"))
+                items.append((line, compact))
+                continue
             it = ["- `%s` %s [%s]%s%s"
                   % (pid, p["title"], p.get("verdict", "?"), flag, sc)]
             # a premise's constraints matter to whatever depends on it
@@ -4471,10 +4613,21 @@ def cmd_consolidate(args):
                   "shorten source why text before applying."
                   % (len(overflows), LIMITS["why"]))
         if diff_n:
-            print("⚠ %d edge migration(s) cross differing scopes; re-run with "
-                  "`--apply --carry-scope --note '...'` to preserve each "
-                  "original scope on migrated edges (or `--confirm-scope-merge` "
-                  "to explicitly acknowledge scope alignment)." % diff_n)
+            if args.carry_scope:
+                print("⚠ %d edge migration(s) cross differing scopes "
+                      "(source scopes will be preserved via --carry-scope); "
+                      "re-run with `--apply --carry-scope --note '...'` "
+                      "to commit." % diff_n)
+            elif args.confirm_scope_merge:
+                print("⚠ %d edge migration(s) cross differing scopes "
+                      "(acknowledged via --confirm-scope-merge); "
+                      "re-run with `--apply --confirm-scope-merge "
+                      "--note '...'` to commit." % diff_n)
+            else:
+                print("⚠ %d edge migration(s) cross differing scopes; re-run with "
+                      "`--apply --carry-scope --note '...'` to preserve each "
+                      "original scope on migrated edges (or `--confirm-scope-merge` "
+                      "to explicitly acknowledge scope alignment)." % diff_n)
         elif not cyc and not overflows:
             print("dry-run complete; re-run with `--apply --note '...'` "
                   "to commit.")
@@ -6607,6 +6760,11 @@ def cmd_export(args):
             die("internal export error: staged files %r do not match crate "
                 "manifest %r" % (staged_relpaths, sorted(expected_staged)))
         new_managed = sorted(staged_managed.keys())
+        standalone_file_count = len(staged_relpaths)
+        standalone_total_bytes = sum(
+            os.path.getsize(os.path.join(stage_dir, *rp.split("/")))
+            for rp in staged_relpaths
+        )
 
         # Final exclusive target verification + commit under target lock
         with _export_target_lock(crate_root):
@@ -6742,12 +6900,27 @@ def cmd_export(args):
         if stage_dir and os.path.exists(stage_dir):
             _rmtree_force(stage_dir)
 
+    size_s = _fmt_bytes(standalone_total_bytes)
     if custom_out:
-        print("exported RO-Crate 1.2 metadata to %s (and copy %s) "
-              "(%d entities)" % (meta_out, custom_out, len(crate["@graph"])))
+        print("exported standalone RO-Crate 1.2 package to %s (and copy %s): "
+              "%d entities, %d files copied (%s, includes .credarium/ and "
+              "linked local files)"
+              % (meta_out, custom_out, len(crate["@graph"]),
+                 standalone_file_count, size_s))
     else:
-        print("exported RO-Crate 1.2 metadata to %s (%d entities)"
-              % (meta_out, len(crate["@graph"])))
+        print("exported standalone RO-Crate 1.2 package to %s: "
+              "%d entities, %d files copied (%s, includes .credarium/ and "
+              "linked local files)"
+              % (meta_out, len(crate["@graph"]),
+                 standalone_file_count, size_s))
+
+
+def _fmt_bytes(n):
+    if n < 1024:
+        return "%d B" % n
+    if n < 1024 * 1024:
+        return "%.1f KB" % (n / 1024.0)
+    return "%.2f MB" % (n / (1024.0 * 1024.0))
 
 
 # ---------------------------------------------------------------- render ----
@@ -6772,16 +6945,19 @@ memory. Install with `pip install credarium` (or invoke via
 5. Never edit `.credarium/*.jsonl` directly.
 6. Long content goes in project files; the graph keeps only `link`.
 7. Add local/transient files to `.gitignore`: `.credarium/lock`,
-   `.credarium/graph.html`, `.credarium/graph.online.html`,
-   `.credarium/*.bak`, `.credarium/*.bak.*`.
+   `.credarium/.export-in-progress.json`, `.credarium/graph.html`,
+   `.credarium/graph.online.html`, `.credarium/*.bak`, `.credarium/*.bak.*`,
+   `*.crdm-rollback-backup-*/`.
 {end}"""
 
 
 def _write_agent_block(root):
     block = AGENT_BLOCK.format(begin=BLOCK_BEGIN, end=BLOCK_END)
+    action = "created"
     for name in ("AGENTS.md",):
         path = os.path.join(root, name)
         if os.path.exists(path):
+            action = "updated"
             with open(path, encoding="utf-8") as f:
                 text = f.read()
             if BLOCK_BEGIN in text:
@@ -6795,6 +6971,7 @@ def _write_agent_block(root):
         else:
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("# Project\n\n" + block + "\n")
+    return action
 
 
 def cmd_render(args):
@@ -6840,7 +7017,8 @@ def cmd_render(args):
         "meta": {"synthetic": _is_synthetic_store(store),
                  "last_tx": store.last_tx(),
                  "generated": now_iso(),
-                 "base": base},
+                 "base": base,
+                 "folds": _folds(store)},
         "issues": {"errors": errors, "warnings": warnings},
     }
     # script-context-safe JSON: a literal "</" would close the script tag
@@ -6881,11 +7059,17 @@ def build_parser():
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("init", help="create .credarium in current directory")
-    s.add_argument("--areas")
-    s.add_argument("--synthetic", action="store_true")
+    s = sub.add_parser("init",
+                       help="create .credarium in current directory and "
+                            "append guarded block to AGENTS.md")
+    s.add_argument("--areas",
+                   help="comma-separated research topic areas (e.g. gate,robustness)")
+    s.add_argument("--synthetic", action="store_true",
+                   help="mark store as fictional/synthetic example data")
     s.add_argument("--license",
                    help="dataset license SPDX URI or notice stored in meta.license")
+    s.add_argument("--no-agents-md", dest="no_agents_md", action="store_true",
+                   help="do not create or modify AGENTS.md")
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("upgrade",
@@ -6893,26 +7077,59 @@ def build_parser():
     s.add_argument("--note")
     s.set_defaults(fn=cmd_upgrade)
 
-    s = sub.add_parser("add", help="add a node (or batch via --json-file)")
-    s.add_argument("kind_pos", nargs="?", choices=list(NODE_TYPES))
-    s.add_argument("--title"); s.add_argument("--area")
-    s.add_argument("--tag", action="append")
-    s.add_argument("--statement"); s.add_argument("--scope")
-    s.add_argument("--verdict"); s.add_argument("--assumed",
-                                              action="store_true")
-    s.add_argument("--confidence")
-    s.add_argument("--kind", "--ekind", dest="ekind",
-                   choices=list(EKINDS))
-    s.add_argument("--result"); s.add_argument("--limits")
-    s.add_argument("--link"); s.add_argument("--date")
-    s.add_argument("--question"); s.add_argument("--option", action="append")
-    s.add_argument("--chosen"); s.add_argument("--rationale")
-    s.add_argument("--continue-if", dest="continue_if")
-    s.add_argument("--pivot-if", dest="pivot_if")
-    s.add_argument("--stop-if", dest="stop_if")
+    add_epilog = (
+        "required flags by node type:\n"
+        "  claim:    --title --statement [--scope --verdict --assumed --confidence]\n"
+        "  evidence: --title --kind {experiment,derivation,literature,observation} "
+        "--result [--link --limits --date]\n"
+        "  decision: --title --question --option A --option B "
+        "[--continue-if --pivot-if --stop-if]\n\n"
+        "repeatable flags: --tag and --option may be passed multiple times "
+        "(contrast with `set` which uses comma-separated tags=a,b).\n"
+        "batch mode: pass --json-file path/to/batch.json (on Windows/PowerShell, "
+        "prefer a UTF-8 file path over `-` stdin piping)."
+    )
+    s = sub.add_parser(
+        "add",
+        help="add a node (or batch via --json-file)",
+        epilog=add_epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    s.add_argument("kind_pos", nargs="?", choices=list(NODE_TYPES),
+                   help="node type: claim, evidence, or decision")
+    s.add_argument("--title", help="short node title (required)")
+    s.add_argument("--area", help="topic area label")
+    s.add_argument("--tag", action="append",
+                   help="tag (repeatable: --tag a --tag b)")
+    s.add_argument("--statement", help="[claim] precise claim statement (required)")
+    s.add_argument("--scope", help="[claim] validity scope / dataset split")
+    s.add_argument("--verdict",
+                   help="[claim] untested|supported|contested|refuted")
+    s.add_argument("--assumed", action="store_true",
+                   help="[claim] mark unproven premise relied upon")
+    s.add_argument("--confidence", help="[claim] low|medium|high")
+    s.add_argument("--kind", "--ekind", dest="ekind", choices=list(EKINDS),
+                   help="[evidence] experiment|derivation|literature|observation (required)")
+    s.add_argument("--result", help="[evidence] empirical/analytical result (required)")
+    s.add_argument("--limits", help="[evidence] explicit limitations / caveats")
+    s.add_argument("--link",
+                   help="[evidence] relative project path (supports #anchor) or http(s) URL")
+    s.add_argument("--date", help="[evidence] YYYY-MM-DD (default: today)")
+    s.add_argument("--question", help="[decision] decision question (required)")
+    s.add_argument("--option", action="append",
+                   help="[decision] candidate choice (repeatable; >= 1 required)")
+    s.add_argument("--chosen", help="[decision] chosen option (for already-made decisions)")
+    s.add_argument("--rationale", help="[decision] decision rationale")
+    s.add_argument("--continue-if", dest="continue_if",
+                   help="[decision] pre-committed continue trigger")
+    s.add_argument("--pivot-if", dest="pivot_if",
+                   help="[decision] pre-committed pivot trigger")
+    s.add_argument("--stop-if", dest="stop_if",
+                   help="[decision] pre-committed stop trigger")
     s.add_argument("--json-file", dest="json_file",
-                   help="batch file (use - for stdin on bash)")
-    s.add_argument("--note")
+                   help="UTF-8 batch JSON file (prefer file path on Windows/PowerShell; "
+                        "`-` reads stdin)")
+    s.add_argument("--note", help="optional transaction note")
     def _add_dispatch(args):
         if args.json_file:
             return cmd_add_json(args)
@@ -7036,7 +7253,11 @@ def build_parser():
     s.add_argument("--superseded", action="store_true")
     s.set_defaults(fn=cmd_list)
 
-    s = sub.add_parser("search", help="substring search over node text")
+    s = sub.add_parser(
+        "search",
+        help="substring search over node fields (title/statement/result/"
+             "question/scope/limits/rationale/link/area/tags) and edge why",
+    )
     s.add_argument("query"); s.set_defaults(fn=cmd_search)
 
     s = sub.add_parser("check", help="consistency audit (exit 1 on errors)")
@@ -7060,8 +7281,11 @@ def build_parser():
     s = sub.add_parser("export", help="export research graph metadata")
     s.add_argument("format", choices=["rocrate"],
                    help="export format (rocrate = RO-Crate 1.2 JSON-LD)")
-    s.add_argument("--out", help="output directory or .json path "
-                                 "(default: project root ro-crate-metadata.json)")
+    s.add_argument("--out",
+                   help="in-place .json path, or a separate directory to build "
+                        "a self-contained standalone package (copies .credarium/ "
+                        "and all linked local evidence files; default: project "
+                        "root ro-crate-metadata.json)")
     s.add_argument("--license", default=None,
                    help="SPDX license URI or license notice for RO-Crate root "
                         "Dataset (overrides meta.license)")

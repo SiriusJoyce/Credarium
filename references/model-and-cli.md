@@ -2,6 +2,14 @@
 
 Use the CLI from the research project directory. `crdm` is shorthand for the installed `credarium` / `crdm` CLI or the interpreter and absolute script path described in [SKILL.md](../SKILL.md). The node IDs below are illustrative; use IDs returned by the current graph. `crdm COMMAND --help` lists command flags.
 
+Initialize a project with `crdm init [--areas a,b] [--license <URI>] [--no-agents-md]`. By default `init` appends a guarded `<!-- credarium:block begin -->` section to `AGENTS.md`; pass `--no-agents-md` to leave `AGENTS.md` untouched.
+
+When adding individual nodes via `crdm add`:
+- `claim`: requires `--title`, `--statement`
+- `evidence`: requires `--title`, `--kind` (`experiment`/`derivation`/`literature`/`observation`), `--result`
+- `decision`: requires `--title`, `--question`, and at least one `--option`
+- Repeatable CLI flags `--tag` and `--option` take one value per flag (`--tag a --tag b`, `--option X --option Y`), whereas `set` / `supersede` take comma-separated values (`tags=a,b`) and batch JSON takes arrays (`"tags": ["a", "b"]`).
+
 ## Records and revisions
 
 | Type | Content: change with `supersede` | Metadata: change with `set` |
@@ -18,7 +26,7 @@ A decision starts `pending`. `decide --chosen` makes it `made`; the choice must 
 
 `supersede` copies the old fields unless overridden, including statuses and rationale. Set any values that need reconsideration explicitly. It creates a new ID and revision edge but leaves other edges on the old version; `check` identifies stale references, stale `resolved.by` links, and decisions whose upstream basis was superseded. `relink` preserves the edge's `resolved` marker, so reopen a gap explicitly if its earlier resolution no longer applies.
 
-For larger graphs, use three-scale navigation (`crdm map` → `crdm view` → `crdm focus ID --hops 2`), reversible structural folding (`crdm fold ID --note "..."` / `crdm fold ID --unfold --note "..."`), preview-first consolidation (`crdm consolidate C-001 C-002 --title ... --statement ... [--apply --carry-scope --note "..."]`, preserving all colliding resolution bases and multi-round provenance while refusing silent truncation or `requires` cycles), full artifact hash verification (`crdm check --artifacts` / `crdm check --deep`; `set link` preserves recorded digests and requires `supersede` when report bytes change), explicit format upgrades for legacy/mixed v1 stores (`crdm upgrade`), and RO-Crate 1.2 export (`crdm export rocrate --license <URI-or-notice> [--out DIR]`, staged safely with target-store protection and transaction-consistent snapshot+journal snapshots, or configure a default dataset license via `crdm init --license ...`).
+For larger graphs, use three-scale navigation (`crdm map` → `crdm view` → `crdm focus ID --hops 2`), reversible structural folding (`crdm fold ID --note "..."` / `crdm fold ID --unfold --note "..."`; refuses 0-member folds when no exclusive upstream nodes exist), preview-first consolidation (`crdm consolidate C-001 C-002 --title ... --statement ... [--apply --carry-scope --note "..."]`, preserving all colliding resolution bases and multi-round provenance while refusing silent truncation or `requires` cycles), full artifact hash verification (`crdm check --artifacts` / `crdm check --deep`; `set link` preserves recorded digests and requires `supersede` when report bytes change), explicit format upgrades for legacy/mixed v1 stores (`crdm upgrade`), and RO-Crate 1.2 export (`crdm export rocrate --license <URI-or-notice> [--out DIR]`, or configure a default dataset license via `crdm init --license ...`). Passing a `.json` path inside the project writes metadata in place; passing a separate `--out DIR` builds a **self-contained standalone package** that copies `.credarium/` and every linked local evidence file (be mindful if evidence links point to large binary/model files).
 
 Example mutations, applied only when the stated change is justified:
 
@@ -50,16 +58,19 @@ An edge is unique by `(from, relation, to)`. Only `refutes` and `insufficient` c
 
 ## Batch input
 
-Use `crdm add --json-file batch.json` for an atomic batch. Local `$ref` names refer only to nodes within that batch; existing nodes use their actual IDs. This small example illustrates an unresolved gap, not an actual research finding:
+Use `crdm add --json-file batch.json` for an atomic batch (on Windows/PowerShell, write a UTF-8 `.json` file and pass its path rather than piping via `-` stdin). Local `$ref` names refer only to nodes within that batch; existing nodes use their actual IDs, and on success the CLI prints `refs: $ref->ID, ...` so follow-up commands can reference the assigned IDs immediately. This small example illustrates claims, evidence, decisions, tags, and typed edges (fictional):
 
 ```json
 {
   "nodes": [
-    {"ref": "$claim", "type": "claim", "title": "Transfer benefit", "statement": "The method improves held-out prediction"},
-    {"ref": "$pilot", "type": "evidence", "title": "Pilot", "ekind": "experiment", "result": "Exploratory positive signal", "limits": "No held-out confirmation"}
+    {"ref": "$claim", "type": "claim", "title": "Transfer benefit", "statement": "The method improves held-out prediction", "tags": ["transfer", "pilot"]},
+    {"ref": "$pilot", "type": "evidence", "title": "Pilot", "ekind": "experiment", "result": "Exploratory positive signal", "limits": "No held-out confirmation", "link": "reports/pilot.md"},
+    {"ref": "$dec", "type": "decision", "title": "Scale benchmark", "question": "Run full held-out benchmark?", "options": ["run-full", "hold"], "continue_if": "Pilot beats baseline", "stop_if": "Gain < 0.02"}
   ],
   "edges": [
-    {"from": "$pilot", "relation": "insufficient", "to": "$claim", "why": "Held-out confirmation missing"}
+    {"from": "$pilot", "relation": "supports", "to": "$claim", "strength": "weak"},
+    {"from": "$pilot", "relation": "insufficient", "to": "$claim", "why": "Held-out confirmation missing"},
+    {"from": "$pilot", "relation": "informs", "to": "$dec"}
   ]
 }
 ```

@@ -330,7 +330,8 @@ class TestM2(CrdmCase):
         out_fast2, _ = self.crdm(["check"], expect=0)
         self.assertIn("artifact metadata changed", out_fast2)
         out_art2, _ = self.crdm(["check", "--artifacts"], expect=0)
-        self.assertEqual("ok", out_art2.strip())
+        self.assertTrue(out_art2.strip().startswith("ok"), out_art2)
+        self.assertIn("1/1 local artifacts sha256 verified", out_art2)
 
         # Missing artifact detected immediately on fast path
         os.remove(rep)
@@ -3479,6 +3480,153 @@ class TestM2(CrdmCase):
                               os.listdir(os.path.join(crate_dir, "reports")))
                 self.assertNotIn("CaseTest.csv",
                                  os.listdir(os.path.join(crate_dir, "reports")))
+
+    def test_dogfooding_ux_and_bug_fixes(self):
+        # Covers real-world onboarding feedback fixes:
+        # 1. `init --no-agents-md`, explicit AGENTS.md update notice, v0.2.0 gitignore items
+        # 2. `add --json-file` echoes `$ref->ID` mapping
+        # 3. `view` uses `informed by` in decisions-in-effect & deduplicates hot premises
+        # 4. `why` shows strength + title/result on `supports` without dangling ` — `
+        # 5. `fold` rejects 0-member fold when upstream is shared (zero tx written)
+        # 6. `search` matches link, tags, area, limits, rationale, and edge why
+        # 7. `map` separates direct vs upstream blockers and shows legend
+        # 8. `focus` avoids duplicate verdict/status; `show` details outgoing edges;
+        #    `impact` header is English; `consolidate --carry-scope` dry-run message;
+        #    `export rocrate --out DIR` reports copied file count & byte size;
+        #    `check --deep --artifacts` prints summary counts.
+        import tempfile
+
+        # 1. init --no-agents-md leaves AGENTS.md untouched; default prints notice + v0.2.0 gitignore items
+        with tempfile.TemporaryDirectory() as ws:
+            p_no = os.path.join(ws, "no_agents")
+            os.makedirs(p_no)
+            code, out_no, err_no = run(["init", "--no-agents-md"], p_no)
+            self.assertEqual(0, code, out_no + err_no)
+            self.assertFalse(os.path.exists(os.path.join(p_no, "AGENTS.md")))
+            self.assertIn(".export-in-progress.json", out_no)
+            self.assertIn("*.crdm-rollback-backup-*/", out_no)
+
+            p_yes = os.path.join(ws, "with_agents")
+            os.makedirs(p_yes)
+            with open(os.path.join(p_yes, "AGENTS.md"), "w", encoding="utf-8") as af:
+                af.write("# Existing Rules\nKeep me.\n")
+            code2, out_yes, err_yes = run(["init"], p_yes)
+            self.assertEqual(0, code2, out_yes + err_yes)
+            self.assertIn("updated AGENTS.md", out_yes)
+            with open(os.path.join(p_yes, "AGENTS.md"), encoding="utf-8") as af:
+                ag_txt = af.read()
+            self.assertIn("Keep me.", ag_txt)
+            self.assertIn(".export-in-progress.json", ag_txt)
+            self.assertIn("*.crdm-rollback-backup-*/", ag_txt)
+
+        # 2. Batch add echoes `$ref->ID`
+        os.makedirs(os.path.join(self.dir, "docs"), exist_ok=True)
+        with open(os.path.join(self.dir, "docs", "exp_alpha.md"), "wb") as f:
+            f.write(b"# Alpha\nmetric=0.91\n")
+        batch = {
+            "nodes": [
+                {"ref": "$prem", "type": "claim", "title": "BasePremise",
+                 "statement": "Baseline holds", "area": "core", "tags": ["stage-a"]},
+                {"ref": "$top", "type": "claim", "title": "TopClaim",
+                 "statement": "Top result holds", "scope": "split-A", "area": "core"},
+                {"ref": "$peer", "type": "claim", "title": "PeerClaim",
+                 "statement": "Peer claim sharing evidence", "scope": "split-B", "area": "core"},
+                {"ref": "$ev", "type": "evidence", "title": "AlphaRun",
+                 "ekind": "experiment", "result": "AUC 0.91 over baseline",
+                 "limits": "single seed limit", "link": "docs/exp_alpha.md",
+                 "area": "core", "tags": ["bench-tag"]},
+                {"ref": "$dec", "type": "decision", "title": "PickRoute",
+                 "question": "Use A or B?", "options": ["A", "B"], "area": "core"},
+            ],
+            "edges": [
+                {"from": "$ev", "relation": "supports", "to": "$top", "strength": "strong"},
+                {"from": "$ev", "relation": "supports", "to": "$peer", "strength": "moderate"},
+                {"from": "$ev", "relation": "insufficient", "to": "$prem",
+                 "why": "needs multi-seed replication"},
+                {"from": "$ev", "relation": "insufficient", "to": "$top",
+                 "why": "missing ablation control"},
+                {"from": "$top", "relation": "requires", "to": "$prem"},
+                {"from": "$ev", "relation": "informs", "to": "$dec"},
+            ],
+        }
+        bp = os.path.join(self.dir, "batch.json")
+        with open(bp, "w", encoding="utf-8") as f:
+            json.dump(batch, f)
+        out_b, _ = self.crdm(["add", "--json-file", bp])
+        self.assertIn("refs: $prem->C-001, $top->C-002, $peer->C-003, $ev->E-001, $dec->D-001", out_b)
+
+        # 3. `view` uses `informed by` & deduplicates hot premises
+        self.crdm(["decide", "D-001", "--chosen", "B", "--rationale", "Route B wins on variance"])
+        out_v, _ = self.crdm(["view", "--all"])
+        self.assertIn("informed by `E-001` [experiment]", out_v)
+        self.assertNotIn("  - informs `E-001`", out_v)
+        prem_sec = out_v.split("## load-bearing premises", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("(see contested above)", prem_sec)
+        self.assertEqual(1, out_v.count("needs multi-seed replication"))
+
+        # 4. `why` shows strength + title/result on `supports`, no dangling ` — `
+        out_why, _ = self.crdm(["why", "C-002"])
+        self.assertIn("+ `E-001` supports [strong] — AlphaRun: AUC 0.91 over baseline", out_why)
+        self.assertNotIn("supports — \n", out_why)
+
+        # 5. `fold` rejects 0-member fold when upstream E-001 is shared
+        tx_before = self.store().last_tx()
+        _, err_f0 = self.crdm(["fold", "C-003", "--note", "try 0-member"], expect=2)
+        self.assertIn("0 exclusive upstream members", err_f0)
+        self.assertEqual(tx_before, self.store().last_tx())
+
+        # 6. `search` matches link, tags, area, limits, rationale, and edge why
+        for kw, exp_id, exp_field in [
+            ("exp_alpha", "E-001", "link"),
+            ("bench-tag", "E-001", "tags"),
+            ("single seed limit", "E-001", "limits"),
+            ("Route B wins", "D-001", "rationale"),
+            ("missing ablation control", "C-002", "edge.why"),
+        ]:
+            out_s, _ = self.crdm(["search", kw])
+            self.assertIn(exp_id, out_s, (kw, out_s))
+            self.assertIn("match: %s" % exp_field, out_s, (kw, out_s))
+
+        # 7. `map` separates direct vs upstream blockers and prints symbol legend
+        out_m, _ = self.crdm(["map", "--all"])
+        self.assertIn("blockers: ?1! (+?1! upstream)", out_m)
+        self.assertIn("blockers: −=refutes ?=insufficient !=unresolved", out_m)
+
+        # 8. `focus` no duplicate verdict; `show` outgoing details; `impact` English;
+        #    `consolidate --carry-scope` dry-run message; `export` stats; `check --deep --artifacts`
+        out_foc, _ = self.crdm(["focus", "C-002"])
+        self.assertIn("- type: claim · verdict: untested", out_foc)
+        self.assertNotIn("\n- verdict:", out_foc)
+
+        out_sh, _ = self.crdm(["show", "E-001"])
+        self.assertIn("this -supports-> `C-002` [strong]", out_sh)
+        self.assertIn("this -insufficient-> `C-002` — missing ablation control", out_sh)
+
+        out_imp, _ = self.crdm(["impact", "C-001"])
+        self.assertIn("Affected != automatically invalidated", out_imp)
+
+        out_con, _ = self.crdm([
+            "consolidate", "C-002", "C-003", "--title", "Merged",
+            "--statement", "Combined", "--scope", "all-splits", "--carry-scope",
+        ])
+        self.assertIn("source scopes will be preserved via --carry-scope", out_con)
+        self.assertNotIn("--confirm-scope-merge", out_con)
+
+        out_chk_deep, _ = self.crdm(["check", "--deep", "--artifacts"], expect=0)
+        self.assertTrue(out_chk_deep.strip().startswith("ok ("), out_chk_deep)
+        self.assertIn("tx replayed", out_chk_deep)
+        self.assertIn("1/1 local artifacts sha256 verified", out_chk_deep)
+        out_chk_plain, _ = self.crdm(["check"], expect=0)
+        self.assertEqual("ok", out_chk_plain.strip())
+
+        with tempfile.TemporaryDirectory() as ws_ex:
+            crate_dir = os.path.join(ws_ex, "crate")
+            out_ex, _ = self.crdm([
+                "export", "rocrate", "--out", crate_dir, "--license", "CC0-1.0",
+            ])
+            self.assertIn("exported standalone RO-Crate 1.2 package", out_ex)
+            self.assertIn("files copied", out_ex)
+            self.assertIn("includes .credarium/ and linked local files", out_ex)
 
 
 if __name__ == "__main__":

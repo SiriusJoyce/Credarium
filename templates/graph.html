@@ -51,6 +51,21 @@
   #detail .k { color:var(--dim); font-size:11px; }
   #detail .nid { font:600 12px var(--mono); color:var(--accent); }
   #detail a { color:var(--accent); }
+  #detail button.nlink { background:none; border:none; padding:0; cursor:pointer;
+                         font:600 12px var(--mono); color:var(--accent);
+                         text-decoration:underline; }
+  #detail button.nlink:hover { opacity:.8; }
+  details.legend { margin-top:12px; font-size:11px; color:var(--fg); }
+  details.legend summary { cursor:pointer; font-size:10px; font-weight:600;
+                           color:var(--dim); text-transform:uppercase;
+                           letter-spacing:.12em; padding:2px 0; }
+  .leg-grid { display:flex; flex-wrap:wrap; gap:5px 10px; margin:6px 0; }
+  .leg-item { display:inline-flex; align-items:center; gap:4px; }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px;
+        border:1px solid #b8b0a2; }
+  .ln { display:inline-block; width:16px; height:0; border-top:2px solid #888; }
+  .ln.dash { border-top-style:dashed; }
+  .ln.dot { border-top-style:dotted; }
   .meta { color:var(--dim); font-size:11px; }
   #side::-webkit-scrollbar { width:8px; }
   #side::-webkit-scrollbar-thumb { background:var(--line); border-radius:4px; }
@@ -70,12 +85,40 @@
     hide closed / retired</label></div>
   <div class="row"><label class="f"><input type="checkbox" id="hideSup" checked>
     hide superseded nodes</label></div>
+  <div class="row"><label class="f"><input type="checkbox" id="hideFold" checked>
+    hide folded members</label></div>
   <div id="areas"></div>
   <h2>layout</h2>
   <select id="layout">
     <option value="hier">hierarchical (dependency layers)</option>
     <option value="phys">physics (force)</option>
   </select>
+  <details class="legend">
+    <summary>legend</summary>
+    <div class="leg-grid">
+      <span class="leg-item">□ claim</span>
+      <span class="leg-item">○ evidence</span>
+      <span class="leg-item">◇ decision</span>
+      <span class="leg-item"><i class="sw" style="background:#fbfaf6;border:2px solid #b09355"></i>assumed</span>
+    </div>
+    <div class="leg-grid">
+      <span class="leg-item"><i class="sw" style="background:#a8bccb"></i>untested</span>
+      <span class="leg-item"><i class="sw" style="background:#a3c4a0"></i>supported / made</span>
+      <span class="leg-item"><i class="sw" style="background:#d8c39a"></i>contested</span>
+      <span class="leg-item"><i class="sw" style="background:#d3a19b"></i>refuted</span>
+      <span class="leg-item"><i class="sw" style="background:#c3b2cc"></i>pending</span>
+      <span class="leg-item"><i class="sw" style="background:#c4c0b8"></i>retired</span>
+    </div>
+    <div class="leg-grid">
+      <span class="leg-item"><i class="ln" style="border-color:#8ba98b"></i>supports</span>
+      <span class="leg-item"><i class="ln" style="border-color:#c08a80"></i>refutes</span>
+      <span class="leg-item"><i class="ln" style="border-color:#8fa3bb"></i>requires</span>
+      <span class="leg-item"><i class="ln dash" style="border-color:#a8a8a8"></i>? insufficient</span>
+      <span class="leg-item"><i class="ln dash" style="border-color:#b3a3c0"></i>informs</span>
+      <span class="leg-item"><i class="ln dash" style="border-color:#93afa6"></i>motivates</span>
+      <span class="leg-item"><i class="ln dot" style="border-color:#b0aca6"></i>supersedes</span>
+    </div>
+  </details>
   <h2>detail</h2>
   <div id="detail" class="meta">click a node</div>
 </div>
@@ -102,6 +145,17 @@ var EDGE_STYLE = {
 };
 var SHAPES = {claim:"box", evidence:"ellipse", decision:"diamond"};
 var NODE_FG = "#4a4640";
+var FOLDED_MEMBERS = {};
+var FOLD_COUNTS = {};
+(function(){
+  var folds = (DATA.meta && DATA.meta.folds) || {};
+  Object.keys(folds).forEach(function(rid){
+    var info = folds[rid];
+    var mems = (info && info.members) || [];
+    FOLD_COUNTS[rid] = mems.length;
+    mems.forEach(function(mid){ FOLDED_MEMBERS[mid] = rid; });
+  });
+})();
 
 // CJK-aware label wrapping: CJK chars count as 2 columns; max 3 lines
 function wrapTitle(s, width){
@@ -137,6 +191,7 @@ function buildNodes(){
   var q = document.getElementById("q").value.toLowerCase();
   var hideDone = document.getElementById("hideDone").checked;
   var hideSup = document.getElementById("hideSup").checked;
+  var hideFold = document.getElementById("hideFold").checked;
   var areaOn = {};
   document.querySelectorAll("#areas input").forEach(function(cb){
     areaOn[cb.value] = cb.checked;
@@ -145,11 +200,13 @@ function buildNodes(){
   DATA.nodes.forEach(function(n){
     if (hideSup && n.superseded_by) return;
     if (hideDone && (n.inquiry === "closed" || n.status === "retired")) return;
+    if (hideFold && FOLDED_MEMBERS[n.id]) return;
     if (n.area && areaOn[n.area] === false) return;
     if (q && !((n.title||"")+" "+(n.statement||"")+" "+(n.result||"")
                +" "+(n.question||"")).toLowerCase().includes(q)) return;
     var wrapped = wrapTitle(n.title || "", 20).split("\n").map(esc).join("\n");
-    var lbl = "<b>" + esc(n.id) + "</b>\n" + wrapped;
+    var foldTag = FOLD_COUNTS[n.id] ? ("\n[folded:" + FOLD_COUNTS[n.id] + "]") : "";
+    var lbl = "<b>" + esc(n.id) + "</b>\n" + wrapped + foldTag;
     items.push({id:n.id, label:lbl, shape:SHAPES[n.type],
       color:{background:colorOf(n),
              border: n.assumed ? "#b09355" : "#b8b0a2",
@@ -254,6 +311,18 @@ function kvLine(el, k, v){
   }
   el.appendChild(document.createTextNode("\n"));
 }
+function fmtBytes(n){
+  if (typeof n !== "number" || isNaN(n)) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(2) + " MB";
+}
+function nodeLinkBtn(id){
+  var b = document.createElement("button");
+  b.type = "button"; b.className = "nlink"; b.textContent = id;
+  b.onclick = function(){ focusNode(id); };
+  return b;
+}
 function showDetail(n){
   var el = document.getElementById("detail");
   el.textContent = "";
@@ -261,9 +330,25 @@ function showDetail(n){
   nid.className = "nid"; nid.textContent = n.id;
   el.appendChild(nid);
   el.appendChild(document.createTextNode(" " + n.title + "\n"));
+  if (FOLD_COUNTS[n.id]){
+    kvLine(el, "fold", "root (" + FOLD_COUNTS[n.id] + " members)");
+  } else if (FOLDED_MEMBERS[n.id]){
+    var fk = document.createElement("span");
+    fk.className = "k"; fk.textContent = "fold:";
+    el.appendChild(fk); el.appendChild(document.createTextNode(" inside "));
+    el.appendChild(nodeLinkBtn(FOLDED_MEMBERS[n.id]));
+    el.appendChild(document.createTextNode("\n"));
+  }
   Object.keys(n).sort().forEach(function(k){
     if (["kind","id","title"].indexOf(k)>=0 || n[k]==null || n[k]==="") return;
-    var v = typeof n[k]==="object" ? JSON.stringify(n[k]) : String(n[k]);
+    var v;
+    if (k === "artifact" && typeof n[k] === "object"){
+      var sha = n[k].sha256 ? String(n[k].sha256).slice(0, 12) + "…" : "?";
+      var sz = fmtBytes(n[k].size);
+      v = "sha256 " + sha + (sz ? " (" + sz + ")" : "");
+    } else {
+      v = typeof n[k]==="object" ? JSON.stringify(n[k]) : String(n[k]);
+    }
     kvLine(el, k, v);
   });
   DATA.edges.forEach(function(e){
@@ -274,8 +359,12 @@ function showDetail(n){
       var other = e.from===n.id ? e.to : e.from;
       ks.textContent = arrow + e.relation;
       el.appendChild(ks);
-      el.appendChild(document.createTextNode(
-        " " + other + (e.why ? " — " + e.why : "") + "\n"));
+      el.appendChild(document.createTextNode(" "));
+      el.appendChild(nodeLinkBtn(other));
+      var extra = (e.strength ? " [" + e.strength + "]" : "") +
+                  (e.why ? " — " + e.why : "") +
+                  (e.resolved ? " (resolved)" : "");
+      el.appendChild(document.createTextNode(extra + "\n"));
     }
   });
 }
@@ -293,6 +382,7 @@ function focusNode(id){
   // node hidden by filters — reset them all, then retry once
   document.getElementById("hideDone").checked = false;
   document.getElementById("hideSup").checked = false;
+  document.getElementById("hideFold").checked = false;
   document.getElementById("q").value = "";
   document.querySelectorAll("#areas input")
     .forEach(function(cb){ cb.checked = true; });
@@ -345,7 +435,7 @@ function focusNode(id){
 document.getElementById("meta").textContent =
   "tx "+DATA.meta.last_tx+" · generated "+DATA.meta.generated;
 if (DATA.meta.synthetic) document.getElementById("banner").style.display="block";
-["q","hideDone","hideSup","layout"].forEach(function(id){
+["q","hideDone","hideSup","hideFold","layout"].forEach(function(id){
   document.getElementById(id).addEventListener("input", redraw);
   document.getElementById(id).addEventListener("change", redraw);
 });

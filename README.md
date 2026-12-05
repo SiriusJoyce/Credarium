@@ -66,12 +66,19 @@ resets and hypotheses can be overturned cleanly.
 
 ## Quickstart
 
-Install the `credarium` (`crdm`) CLI — both commands are equivalent (or invoke
-`python /path/to/credarium.py` directly):
+Install the `credarium` (`crdm`) CLI — both commands are equivalent. Using an
+isolated CLI tool installer (`uv tool` or `pipx`) keeps `crdm` available across
+projects without colliding with per-project `uv sync` virtual environments (on
+offline/HPC machines without internet access, add `--no-build-isolation`; you
+can also invoke `python /path/to/credarium.py` directly):
 
 ```bash
 git clone https://github.com/SiriusJoyce/credarium.git
-pip install -e ./credarium
+uv tool install -e ./credarium
+# alternatives:
+#   pipx install -e ./credarium
+#   pip install --no-build-isolation -e ./credarium   # offline / HPC friendly
+
 cd my-research-project
 crdm init --areas gate,robustness
 crdm add claim --title "reconstruction gate works" \
@@ -86,8 +93,9 @@ crdm view
 crdm render --open
 ```
 
-`init` also writes a guarded contract block into `AGENTS.md` so agents know
-the rules. Add local transient/backup files to your repository `.gitignore`:
+`init` also writes/appends a guarded contract block into `AGENTS.md` so agents
+know the rules (pass `--no-agents-md` to skip). Add local transient/backup
+files to your repository `.gitignore`:
 
 ```gitignore
 .credarium/lock

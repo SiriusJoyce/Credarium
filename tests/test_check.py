@@ -353,7 +353,7 @@ class TestCheck(CrdmCase):
         self.assertIn(e_sup, out_chk)
         out_view, _ = self.crdm(["view", "--all"])
         self.assertIn("decisions in effect", out_view)
-        self.assertIn("informs `%s`" % e_inf, out_view)
+        self.assertIn("informed by `%s`" % e_inf, out_view)
         self.assertIn("needs review", out_view)
         # original decision remains untouched
         self.assertEqual("continue", self.store().nodes[d]["chosen"])
