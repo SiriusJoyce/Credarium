@@ -220,7 +220,7 @@ function buildNodes(){
             bold:{color:"#3c3833", size:12, mod:"bold",
                   face:"Cascadia Code, Consolas, monospace"}},
       opacity: n.superseded_by ? 0.5 : 1,
-      title: (n.statement||n.result||n.question||"")});
+      title: esc(n.statement||n.result||n.question||"")});
   });
   var have = {};
   items.forEach(function(i){ have[i.id]=1; });
@@ -234,8 +234,8 @@ function buildNodes(){
             (e.resolved?"✓":""),
       font:{color:"#9a938a", size:10, align:"top", strokeWidth:0},
       smooth:{type:"curvedCW", roundness:0.08},
-      title: e.relation + (e.why ? " — " + e.why : "") +
-             (e.resolved ? " (resolved: "+e.resolved.note+")" : "")});
+      title: esc(e.relation + (e.why ? " — " + e.why : "") +
+             (e.resolved ? " (resolved: "+e.resolved.note+")" : ""))});
   });
   return {nodes:new vis.DataSet(items), edges:new vis.DataSet(eitems)};
 }
@@ -394,17 +394,24 @@ function focusNode(id){
   showDetail(n);   // detail panel works even if still invisible
 }
 
-// issues
+// issues — build DOM nodes without innerHTML
 (function(){
-  var el = document.getElementById("issues"); el.innerHTML = "";
+  var el = document.getElementById("issues"); el.textContent = "";
   var all = DATA.issues.errors.map(function(x){return ["e",x];})
             .concat(DATA.issues.warnings.map(function(x){return ["w",x];}));
-  if (!all.length) { el.innerHTML = '<div class="meta">no issues</div>'; return; }
+  if (!all.length) {
+    var empty = document.createElement("div");
+    empty.className = "meta"; empty.textContent = "no issues";
+    el.appendChild(empty); return;
+  }
   all.forEach(function(pair){
     var d = document.createElement("div");
     d.tabIndex = 0;
-    var tag = pair[0]==="e" ? "ERR" : "WARN";
-    d.innerHTML = '<span class="tag '+pair[0]+'">'+tag+'</span>'+esc(pair[1]);
+    var badge = document.createElement("span");
+    badge.className = "tag " + pair[0];
+    badge.textContent = pair[0]==="e" ? "ERR" : "WARN";
+    d.appendChild(badge);
+    d.appendChild(document.createTextNode(String(pair[1])));
     var go = function(){
       var m = pair[1].match(/[CED]-\d+/);
       if (m) focusNode(m[0]);

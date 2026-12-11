@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "credarium"
-version = "0.2.0"
+version = "0.2.1"
 description = "Claim-evidence-decision external-memory graph for long-running research projects"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -20,6 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 
 [project.urls]
@@ -32,7 +33,7 @@ crdm = "credarium:main"
 credarium = "credarium:main"
 
 [tool.setuptools]
-py-modules = ["credarium"]
+packages = ["credarium"]
 
 [tool.setuptools.data-files]
 "share/credarium" = ["THIRD_PARTY_LICENSES.md"]

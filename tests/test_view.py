@@ -50,8 +50,8 @@ class TestView(CrdmCase):
 
     def test_view_area_filter(self):
         self.seed()
-        c2 = self.add_claim(statement="别的区域", title="other",
-                            area="zzz")
+        self.add_claim(statement="别的区域", title="other",
+                       area="zzz")
         out, _ = self.crdm(["view", "--area", "zzz"])
         self.assertIn("别的区域", out)
         self.assertNotIn("核心命题", out)

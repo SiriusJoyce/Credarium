@@ -12,7 +12,9 @@ resets and hypotheses can be overturned cleanly.
 
 ## Properties
 
-- **Single file, stdlib only** — `credarium.py`, Python ≥ 3.9, no deps.
+- **Minimal multi-module package, stdlib only** — `credarium/` (`core`, `schema`,
+  `store`, `check`, `commands`, `views`, `rocrate`, `render`, `cli`), Python ≥ 3.9,
+  zero external dependencies. Invoke as `crdm`, `credarium`, or `python -m credarium`.
 - **Journal-authoritative** — `journal.jsonl` is the source of truth;
   `graph.jsonl` is a deterministically rewritten snapshot. `crdm check` is
   strictly read-only and audits journal/snapshot alignment without rewriting
@@ -52,17 +54,22 @@ resets and hypotheses can be overturned cleanly.
   files), hashing actual delivered files and recording per-evidence historical
   digests separately from the tool's MIT license.
 - **Manual status, checked consistency** — `verdict`/`inquiry` are human/agent
-  judgment; `crdm check` reports errors (unsupported `supported`, refuted
-  premises, stale refs to superseded nodes, stale `resolved.by` / decision
-  bases, requires-cycles) and warnings without silently rewriting state.
-- **Revisions preserved** — content fields can only change via `supersede`;
-  old nodes keep their edges and `check` flags every reference that still
-  needs review. `insufficient` edges are first-class and always require a
-  `why` describing the gap.
+  judgment; `crdm check` reports structured errors and warnings with stable
+  machine-readable issue codes (`--json`), delta filtering (`--since-tx N`,
+  `--baseline FILE`), and strict gating (`--strict`), without silently rewriting
+  state. Explicit `crdm retract ID --reason "..."` marks a claim `refuted + closed`
+  and surfaces downstream impact without auto-cascading verdicts.
+- **Active-view search & revisions preserved** — `crdm search` excludes
+  superseded, retracted (`refuted+closed`), and retired tombstones by default
+  (pass `--all` to include history), supports multi-word AND/OR matching,
+  `--field`, `--type`, `--area`, snippets, and `--json`. Content fields can only
+  change via `supersede` (with `--dry-run` preview and unmigrated-edge hints);
+  `relink --as NEW` / `--to-latest` migrates edges cleanly with revision-lineage
+  checks, and `insufficient` edges always require a `why` describing the gap.
 - **Offline HTML** — `crdm render` produces a self-contained interactive
   `graph.html` (pinned vis-network 9.1.9, sha256
   `f53f833d…a2e5`, vendored in `vendor/`). No CDN unless `--cdn` is passed
-  explicitly.
+  explicitly (CDN tags carry SRI `integrity` + `crossorigin="anonymous"`).
 
 ## Quickstart
 
@@ -70,7 +77,7 @@ Install the `credarium` (`crdm`) CLI — both commands are equivalent. Using an
 isolated CLI tool installer (`uv tool` or `pipx`) keeps `crdm` available across
 projects without colliding with per-project `uv sync` virtual environments (on
 offline/HPC machines without internet access, add `--no-build-isolation`; you
-can also invoke `python /path/to/credarium.py` directly):
+can also invoke `python -m credarium` from the repository root):
 
 ```bash
 git clone https://github.com/SiriusJoyce/credarium.git
@@ -99,6 +106,7 @@ files to your repository `.gitignore`:
 
 ```gitignore
 .credarium/lock
+.credarium/graph.jsonl.tmp
 .credarium/.export-in-progress.json
 .credarium/graph.html
 .credarium/graph.online.html
@@ -118,7 +126,7 @@ python examples/synthetic-sensor/handoff_demo.py
 ## Layout
 
 ```
-credarium.py                   the whole tool
+credarium/                     stdlib-only package (core, schema, store, check, commands, views, rocrate, render, cli)
 pyproject.toml                 PEP 621 package & `credarium` / `crdm` CLI entry points
 vendor/vis-network.min.js      pinned render dependency (sha256-verified)
 templates/graph.html           render template
@@ -131,6 +139,16 @@ examples/synthetic-sensor/     fictional example & 5-minute handoff demo
 .github/workflows/ci.yml       cross-platform CI test & packaging checks
 ```
 
+## Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (or `crdm check` clean) |
+| `1` | `crdm check` found errors (or remaining warnings under `--strict`) |
+| `2` | User/argument/validation/I/O error (`crdm: error: ...`) |
+| `3` | Unexpected internal error (`crdm: internal error: ...`) |
+| `130` | Interrupted (`SIGINT`) |
+
 ## Current Limitations
 
 - Single-writer history: sequential `C-###/E-###/D-###` ids assume one writer
@@ -140,6 +158,11 @@ examples/synthetic-sensor/     fictional example & 5-minute handoff demo
 - Statuses are manual. `check` reports inconsistencies; nothing auto-cascades.
 - `est_tokens` is an estimate (CJK=1/codepoint, else ~4 chars/token); the hard
   budget is `--max-chars`.
+- Stored node text is rendered verbatim in `view`/`show`/`search`; treat graphs
+  from untrusted repositories as untrusted text when feeding them to an AI agent.
+- In-place RO-Crate export fingerprints the project directory's canonical path;
+  if a repository is moved or re-cloned elsewhere, delete or back up the old
+  `ro-crate-metadata.json` before re-exporting in place.
 
 ## Tests
 

@@ -3,7 +3,7 @@ import os
 import unittest
 
 import credarium as crdm
-from _util import CrdmCase, run
+from _util import REPO_ROOT, CrdmCase, run
 
 
 class TestRecovery(CrdmCase):
@@ -105,7 +105,7 @@ class TestRecovery(CrdmCase):
             "s = crdm.Store(%r)\n"
             "with s.locked():\n"
             "    time.sleep(30)\n"
-            % (os.path.dirname(crdm.__file__), self.dir))
+            % (REPO_ROOT, self.dir))
         holder = subprocess.Popen(
             [sys.executable, "-c", script],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -135,7 +135,7 @@ class TestRecovery(CrdmCase):
             "'created':'x','updated':'x','superseded_by':None},"
             "'prev':None}], 'crash')\n"
             "    os._exit(0)\n"
-            % (os.path.dirname(crdm.__file__), self.dir))
+            % (REPO_ROOT, self.dir))
         p = subprocess.run([sys.executable, "-c", script],
                            capture_output=True, text=True, timeout=15)
         self.assertEqual("", p.stderr)
@@ -228,7 +228,7 @@ class TestRecovery(CrdmCase):
         # P1-1: replacing journal with an older continuous backup must be
         # flagged by plain check and refused by add, Store.load, Store.commit,
         # and plain rebuild with zero byte modifications.
-        c1 = self.add_claim(title="one", statement="s1")
+        self.add_claim(title="one", statement="s1")
         jp = os.path.join(self.dir, ".credarium", "journal.jsonl")
         gp = os.path.join(self.dir, ".credarium", "graph.jsonl")
         with open(jp, "rb") as f:
@@ -813,7 +813,7 @@ class TestRecovery(CrdmCase):
         # + committed node ID + `crdm rebuild` recovery without creating
         # duplicate nodes when recovered.
         from unittest import mock
-        with mock.patch.object(crdm, "_os_replace_retry",
+        with mock.patch.object(crdm.core, "_os_replace_retry",
                                side_effect=PermissionError("locked by reader")):
             code, out, err = run(
                 ["add", "claim", "--title", "LockedAdd", "--statement", "s1"],

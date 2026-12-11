@@ -1,13 +1,23 @@
 import contextlib
 import io
-import json
 import os
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO_ROOT)
 import credarium as crdm  # noqa: E402
+
+
+def subproc_env():
+    """Return environment with REPO_ROOT prepended to PYTHONPATH."""
+    env = os.environ.copy()
+    prev = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        REPO_ROOT + os.pathsep + prev if prev else REPO_ROOT
+    )
+    return env
 
 
 def run(argv, cwd, expect=0):

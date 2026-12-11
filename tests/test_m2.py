@@ -1,10 +1,11 @@
 import json
 import os
+import sys
 import unittest
 from unittest import mock
 
 import credarium as crdm
-from _util import CrdmCase, run
+from _util import REPO_ROOT, CrdmCase, run, subproc_env
 
 
 class TestM2(CrdmCase):
@@ -294,11 +295,11 @@ class TestM2(CrdmCase):
         art = s.nodes[e].get("artifact")
         self.assertIsInstance(art, dict)
         self.assertEqual(len(b"AUC=0.89\n"), art["size"])
-        self.assertEqual(crdm._hash_file(rep), art["sha256"])
+        self.assertEqual(crdm.core._hash_file(rep), art["sha256"])
         self.assertNotIn("artifact", s.nodes[e_url])
 
         # Fast path (check, view, render) must NEVER hash file contents
-        with mock.patch.object(crdm, "_hash_file", wraps=crdm._hash_file) as spy:
+        with mock.patch.object(crdm.core, "_hash_file", wraps=crdm.core._hash_file) as spy:
             self.crdm(["check"], expect=0)
             self.crdm(["view"], expect=0)
             self.crdm(["render"], expect=0)
@@ -309,13 +310,13 @@ class TestM2(CrdmCase):
             f.write(b"AUC=0.81 (tampered)\n")
 
         # Fast path warns via stat without hashing
-        with mock.patch.object(crdm, "_hash_file", wraps=crdm._hash_file) as spy:
+        with mock.patch.object(crdm.core, "_hash_file", wraps=crdm.core._hash_file) as spy:
             out_fast, _ = self.crdm(["check"], expect=0)
             self.assertIn("artifact metadata changed", out_fast)
             self.assertEqual(0, spy.call_count)
 
         # Slow path (--artifacts and --deep) computes sha256 and errors
-        with mock.patch.object(crdm, "_hash_file", wraps=crdm._hash_file) as spy:
+        with mock.patch.object(crdm.core, "_hash_file", wraps=crdm.core._hash_file) as spy:
             out_art, _ = self.crdm(["check", "--artifacts"], expect=1)
             self.assertIn("sha256 mismatch", out_art)
             self.assertEqual(1, spy.call_count)
@@ -406,13 +407,13 @@ class TestM2(CrdmCase):
             self.assertEqual("File", fent["@type"])
             fpath = os.path.join(out_dir, *fid.split("/"))
             self.assertTrue(os.path.isfile(fpath), "missing crate file: %s" % fid)
-            self.assertEqual(crdm._hash_file(fpath), fent["sha256"])
+            self.assertEqual(crdm.core._hash_file(fpath), fent["sha256"])
             self.assertEqual(str(os.path.getsize(fpath)), fent["contentSize"])
 
         # Local artifact File entity carries sha256 & contentSize
         fent = by_id["reports/pilot.md"]
         self.assertEqual("File", fent["@type"])
-        self.assertEqual(crdm._hash_file(rep), fent["sha256"])
+        self.assertEqual(crdm.core._hash_file(rep), fent["sha256"])
         self.assertEqual(str(len(b"pilot report\n")), fent["contentSize"])
         self.assertIn({"@id": "reports/pilot.md"}, root["hasPart"])
 
@@ -691,7 +692,7 @@ class TestM2(CrdmCase):
         rep = os.path.join(self.dir, "reports", "r.md")
         with open(rep, "wb") as f:
             f.write(b"report version 1\n")
-        sha_v1 = crdm._hash_file(rep)
+        sha_v1 = crdm.core._hash_file(rep)
 
         dot_p = os.path.join(self.dir, ".notes.md")
         plain_p = os.path.join(self.dir, "notes.md")
@@ -706,7 +707,7 @@ class TestM2(CrdmCase):
         # Revise report at same path and supersede E-001 -> E-002
         with open(rep, "wb") as f:
             f.write(b"report version 2 updated\n")
-        sha_v2 = crdm._hash_file(rep)
+        sha_v2 = crdm.core._hash_file(rep)
         self.crdm(["supersede", e1, "result=v2", "--note", "revised report"])
         e2 = "E-002"
         self.crdm(["relink", e1, "supports", c, "--from", e2, "--note", "relink"])
@@ -738,7 +739,7 @@ class TestM2(CrdmCase):
             fid = part["@id"]
             fp = os.path.join(self.dir, *fid.split("/"))
             self.assertTrue(os.path.isfile(fp), "missing: %s" % fid)
-            self.assertEqual(crdm._hash_file(fp), by_id[fid]["sha256"])
+            self.assertEqual(crdm.core._hash_file(fp), by_id[fid]["sha256"])
 
         # P1-5: File entity has v2 hash; E-002 matches v2; E-001 records v1 & unavailable
         self.assertEqual(sha_v2, by_id["reports/r.md"]["sha256"])
@@ -754,8 +755,8 @@ class TestM2(CrdmCase):
         # P2-8: `.notes.md` and `notes.md` remain distinct File entities
         self.assertIn(".notes.md", by_id)
         self.assertIn("notes.md", by_id)
-        self.assertEqual(crdm._hash_file(dot_p), by_id[".notes.md"]["sha256"])
-        self.assertEqual(crdm._hash_file(plain_p), by_id["notes.md"]["sha256"])
+        self.assertEqual(crdm.core._hash_file(dot_p), by_id[".notes.md"]["sha256"])
+        self.assertEqual(crdm.core._hash_file(plain_p), by_id["notes.md"]["sha256"])
         self.assertEqual({"@id": ".notes.md"}, by_id["#" + e_dot]["about"])
         self.assertEqual({"@id": "notes.md"}, by_id["#" + e_plain]["about"])
 
@@ -960,31 +961,29 @@ class TestM2(CrdmCase):
         # snapshot, journal, and JSON-LD MUST all agree on tx 2 (`pending`)
         # and pass `check --deep` with exit 0.
         import subprocess
-        import sys
         import tempfile
         from _util import run as run_crdm
 
         d = self.add_decision(title="Gate", question="proceed?",
                               options=["go", "stop"])  # tx 2 (pending)
-        orig_mat = crdm._materialize_rocrate_files
+        orig_mat = crdm.rocrate._materialize_rocrate_files
         fired = {"done": False, "proc_rc": None, "proc_err": ""}
 
         def _hooked_materialize(store, stage_root, custom_basename=None):
             if not fired["done"]:
                 fired["done"] = True
                 proc = subprocess.run(
-                    [sys.executable, os.path.abspath(crdm.__file__),
+                    [sys.executable, "-m", "credarium",
                      "decide", d, "--chosen", "stop",
                      "--rationale", "concurrent stop"],
-                    cwd=self.dir, capture_output=True, text=True,
-                )
+                    cwd=self.dir, capture_output=True, text=True, env=subproc_env())
                 fired["proc_rc"] = proc.returncode
                 fired["proc_err"] = proc.stderr
             return orig_mat(store, stage_root, custom_basename=custom_basename)
 
         with tempfile.TemporaryDirectory() as out_parent:
             crate_dir = os.path.join(out_parent, "crate")
-            with mock.patch.object(crdm, "_materialize_rocrate_files",
+            with mock.patch.object(crdm.rocrate, "_materialize_rocrate_files",
                                    side_effect=_hooked_materialize):
                 out_ex, err_ex = self.crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -1296,7 +1295,6 @@ class TestM2(CrdmCase):
         # 2. Target containing regular file `reports` conflicting with planned
         #    `reports/pilot.txt` -> refuses with zero partial files written.
         import subprocess
-        import sys
         import tempfile
         from _util import run as run_crdm
 
@@ -1326,24 +1324,23 @@ class TestM2(CrdmCase):
 
             # 1. Race: B publishes `shared_target` while A is inside staging
             shared_target = os.path.join(ws, "shared_target")
-            orig_mat = crdm._materialize_rocrate_files
+            orig_mat = crdm.rocrate._materialize_rocrate_files
             fired = {"done": False, "b_rc": None, "b_err": ""}
 
             def _race_b_during_a_stage(store, stage_root, custom_basename=None):
                 if not fired["done"]:
                     fired["done"] = True
                     proc = subprocess.run(
-                        [sys.executable, os.path.abspath(crdm.__file__),
+                        [sys.executable, "-m", "credarium",
                          "export", "rocrate", "--out", shared_target,
                          "--license", "CC0-1.0"],
-                        cwd=proj_b, capture_output=True, text=True,
-                    )
+                        cwd=proj_b, capture_output=True, text=True, env=subproc_env())
                     fired["b_rc"] = proc.returncode
                     fired["b_err"] = proc.stderr
                 return orig_mat(store, stage_root,
                                 custom_basename=custom_basename)
 
-            with mock.patch.object(crdm, "_materialize_rocrate_files",
+            with mock.patch.object(crdm.rocrate, "_materialize_rocrate_files",
                                    side_effect=_race_b_during_a_stage):
                 code_a, _, err_a = run_crdm([
                     "export", "rocrate", "--out", shared_target,
@@ -1389,7 +1386,7 @@ class TestM2(CrdmCase):
 
         d = self.add_decision(title="Gate", question="proceed?",
                               options=["go", "stop"])  # tx 2 (pending)
-        orig_hash = crdm._hash_file
+        orig_hash = crdm.core._hash_file
         fired = {"done": False, "proc_rc": None, "proc_err": ""}
         norm_graph = os.path.normcase(
             os.path.realpath(os.path.join(self.dir, ".credarium", "graph.jsonl")))
@@ -1399,16 +1396,15 @@ class TestM2(CrdmCase):
                     and os.path.normcase(os.path.realpath(path)) == norm_graph):
                 fired["done"] = True
                 proc = subprocess.run(
-                    [sys.executable, os.path.abspath(crdm.__file__),
+                    [sys.executable, "-m", "credarium",
                      "decide", d, "--chosen", "stop",
                      "--rationale", "concurrent stop"],
-                    cwd=self.dir, capture_output=True, text=True,
-                )
+                    cwd=self.dir, capture_output=True, text=True, env=subproc_env())
                 fired["proc_rc"] = proc.returncode
                 fired["proc_err"] = proc.stderr
             return orig_hash(path)
 
-        with mock.patch.object(crdm, "_hash_file", side_effect=_hooked_hash):
+        with mock.patch.object(crdm.core, "_hash_file", side_effect=_hooked_hash):
             self.crdm(["export", "rocrate", "--license", "CC0-1.0"])
         self.assertTrue(fired["done"])
         self.assertEqual(0, fired["proc_rc"], fired["proc_err"])
@@ -1479,7 +1475,6 @@ class TestM2(CrdmCase):
         # OS lock with normal CLI writes inside `crate_root`, so a recipient
         # commit can NEVER be lost in either lock-acquisition ordering.
         import subprocess
-        import sys
         import tempfile
         import threading
         import time
@@ -1498,24 +1493,23 @@ class TestM2(CrdmCase):
             run_crdm(["add", "claim", "--title", "Src2", "--statement", "s2"], proj)
 
             # Ordering A: recipient commits BEFORE refresh enters target store lock
-            orig_mat = crdm._materialize_rocrate_files
+            orig_mat = crdm.rocrate._materialize_rocrate_files
             fired_a = {"done": False, "rc": None, "err": ""}
 
             def _recip_before_lock(store, stage_root, custom_basename=None):
                 if not fired_a["done"]:
                     fired_a["done"] = True
                     proc = subprocess.run(
-                        [sys.executable, os.path.abspath(crdm.__file__),
+                        [sys.executable, "-m", "credarium",
                          "add", "claim", "--title", "RecipA",
                          "--statement", "recip a"],
-                        cwd=crate_dir, capture_output=True, text=True,
-                    )
+                        cwd=crate_dir, capture_output=True, text=True, env=subproc_env())
                     fired_a["rc"] = proc.returncode
                     fired_a["err"] = proc.stderr
                 return orig_mat(store, stage_root,
                                 custom_basename=custom_basename)
 
-            with mock.patch.object(crdm, "_materialize_rocrate_files",
+            with mock.patch.object(crdm.rocrate, "_materialize_rocrate_files",
                                    side_effect=_recip_before_lock):
                 code_a, _, err_a = run_crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -1543,17 +1537,16 @@ class TestM2(CrdmCase):
             run_crdm(["add", "claim", "--title", "SrcB2", "--statement", "sb2"],
                    proj_b)
 
-            orig_pub = crdm._publish_staged_into_existing
+            orig_pub = crdm.rocrate._publish_staged_into_existing
             recip_res = {"rc": None, "out": "", "err": ""}
             recip_thread = {"t": None}
 
             def _spawn_recip():
                 proc = subprocess.run(
-                    [sys.executable, os.path.abspath(crdm.__file__),
+                    [sys.executable, "-m", "credarium",
                      "add", "claim", "--title", "RecipB",
                      "--statement", "recip b"],
-                    cwd=crate_b, capture_output=True, text=True,
-                )
+                    cwd=crate_b, capture_output=True, text=True, env=subproc_env())
                 recip_res["rc"] = proc.returncode
                 recip_res["out"] = proc.stdout
                 recip_res["err"] = proc.stderr
@@ -1565,7 +1558,7 @@ class TestM2(CrdmCase):
                 time.sleep(0.25)  # give recipient time to hit the store lock
                 return orig_pub(*args, **kwargs)
 
-            with mock.patch.object(crdm, "_publish_staged_into_existing",
+            with mock.patch.object(crdm.rocrate, "_publish_staged_into_existing",
                                    side_effect=_hooked_pub):
                 code_b, out_b, err_b = run_crdm([
                     "export", "rocrate", "--out", crate_b,
@@ -1588,7 +1581,6 @@ class TestM2(CrdmCase):
         # tx 3 (`stop`) to the same target. Slow A MUST NOT roll the target
         # back to tx 2 (`pending`).
         import subprocess
-        import sys
         import tempfile
         from _util import run as run_crdm
 
@@ -1599,7 +1591,7 @@ class TestM2(CrdmCase):
             self.crdm(["export", "rocrate", "--out", crate_dir,
                      "--license", "CC0-1.0"])
 
-            orig_mat = crdm._materialize_rocrate_files
+            orig_mat = crdm.rocrate._materialize_rocrate_files
             fired = {"done": False, "dec_rc": None, "fast_rc": None}
 
             def _fast_publish_tx3(store, stage_root, custom_basename=None):
@@ -1608,22 +1600,20 @@ class TestM2(CrdmCase):
                 if not fired["done"]:
                     fired["done"] = True
                     p1 = subprocess.run(
-                        [sys.executable, os.path.abspath(crdm.__file__),
+                        [sys.executable, "-m", "credarium",
                          "decide", d, "--chosen", "stop",
                          "--rationale", "stop now"],
-                        cwd=self.dir, capture_output=True, text=True,
-                    )
+                        cwd=self.dir, capture_output=True, text=True, env=subproc_env())
                     p2 = subprocess.run(
-                        [sys.executable, os.path.abspath(crdm.__file__),
+                        [sys.executable, "-m", "credarium",
                          "export", "rocrate", "--out", crate_dir,
                          "--license", "CC0-1.0"],
-                        cwd=self.dir, capture_output=True, text=True,
-                    )
+                        cwd=self.dir, capture_output=True, text=True, env=subproc_env())
                     fired["dec_rc"] = p1.returncode
                     fired["fast_rc"] = p2.returncode
                 return res
 
-            with mock.patch.object(crdm, "_materialize_rocrate_files",
+            with mock.patch.object(crdm.rocrate, "_materialize_rocrate_files",
                                    side_effect=_fast_publish_tx3):
                 _, err_slow = self.crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -1710,7 +1700,7 @@ class TestM2(CrdmCase):
             self.crdm(["decide", d, "--chosen", "stop", "--rationale", "stop"])
 
             # Simulate locked old_alias on removal
-            orig_rm = crdm._os_remove_retry
+            orig_rm = crdm.core._os_remove_retry
             norm_old = os.path.normcase(os.path.realpath(old_alias))
 
             def _locked_rm(p, *args, **kwargs):
@@ -1718,7 +1708,7 @@ class TestM2(CrdmCase):
                     raise PermissionError("locked old alias")
                 return orig_rm(p, *args, **kwargs)
 
-            with mock.patch.object(crdm, "_os_remove_retry",
+            with mock.patch.object(crdm.core, "_os_remove_retry",
                                    side_effect=_locked_rm):
                 _, err = self.crdm([
                     "export", "rocrate", "--out", new_alias,
@@ -1748,7 +1738,7 @@ class TestM2(CrdmCase):
             ip_tx3 = f.read()
         self.add_claim(title="C_new", statement="s_new")
 
-        orig_aw = crdm._atomic_write_text
+        orig_aw = crdm.core._atomic_write_text
         norm_ip_alias = os.path.normcase(os.path.realpath(ip_alias))
 
         def _locked_aw(p, text):
@@ -1756,7 +1746,7 @@ class TestM2(CrdmCase):
                 raise PermissionError("locked in-place alias")
             return orig_aw(p, text)
 
-        with mock.patch.object(crdm, "_atomic_write_text",
+        with mock.patch.object(crdm.core, "_atomic_write_text",
                                side_effect=_locked_aw):
             _, err_ip = self.crdm([
                 "export", "rocrate", "--out", ip_alias, "--license", "CC0-1.0",
@@ -1824,8 +1814,8 @@ class TestM2(CrdmCase):
                 doc = json.load(f)
             for ent in doc["@graph"]:
                 if ent.get("@id") == "./":
-                    ent["crdm:managedFiles"]["../victim.txt"] = crdm._hash_file(victim)
-                    ent["crdm:metadataSha256"] = crdm._rocrate_metadata_digest(doc)
+                    ent["crdm:managedFiles"]["../victim.txt"] = crdm.core._hash_file(victim)
+                    ent["crdm:metadataSha256"] = crdm.rocrate._rocrate_metadata_digest(doc)
             with open(meta_p, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(doc, f, ensure_ascii=False, indent=2)
             _, err1 = self.crdm(["export", "rocrate", "--out", crate_dir,
@@ -1840,7 +1830,7 @@ class TestM2(CrdmCase):
                 if ent.get("@id") == "./":
                     ent["crdm:managedFiles"].pop("../victim.txt", None)
                     ent["crdm:exportAlias"] = "../victim.txt"
-                    ent["crdm:metadataSha256"] = crdm._rocrate_metadata_digest(doc2)
+                    ent["crdm:metadataSha256"] = crdm.rocrate._rocrate_metadata_digest(doc2)
             with open(meta_p, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(doc2, f, ensure_ascii=False, indent=2)
             _, err2 = self.crdm(["export", "rocrate", "--out", crate_dir,
@@ -1855,15 +1845,13 @@ class TestM2(CrdmCase):
         # (`os.mkdir`) as `crdm init` and hold `Store(crate_root).locked()` during
         # publishing so concurrent recipient `init` + `add` is NEVER overwritten.
         import subprocess
-        import sys
         import tempfile
         self.add_claim(title="Source claim", statement="from source")
 
         def run_cli(cwd, argv):
             return subprocess.run(
-                [sys.executable, crdm.__file__] + argv,
-                cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-            )
+                [sys.executable, "-m", "credarium"] + argv,
+                cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=subproc_env())
 
         with tempfile.TemporaryDirectory() as ws:
             # Case 1: recipient runs `crdm init` + `crdm add` right after final
@@ -1874,7 +1862,7 @@ class TestM2(CrdmCase):
             with open(notes1, "w", encoding="utf-8") as f:
                 f.write("keep me\n")
 
-            orig_inspect = crdm._inspect_standalone_target
+            orig_inspect = crdm.rocrate._inspect_standalone_target
             calls = {"n": 0}
 
             def _race_recipient_init(*args, **kwargs):
@@ -1890,7 +1878,7 @@ class TestM2(CrdmCase):
                     self.assertEqual(0, r_add.returncode, r_add.stdout + r_add.stderr)
                 return res
 
-            with mock.patch.object(crdm, "_inspect_standalone_target",
+            with mock.patch.object(crdm.rocrate, "_inspect_standalone_target",
                                    side_effect=_race_recipient_init):
                 _, err1 = self.crdm([
                     "export", "rocrate", "--out", target1,
@@ -1914,7 +1902,7 @@ class TestM2(CrdmCase):
             with open(notes2, "w", encoding="utf-8") as f:
                 f.write("keep me too\n")
 
-            orig_pub = crdm._publish_staged_into_existing
+            orig_pub = crdm.rocrate._publish_staged_into_existing
             init_rc = {}
 
             def _init_during_publish(*args, **kwargs):
@@ -1923,7 +1911,7 @@ class TestM2(CrdmCase):
                 init_rc["err"] = r_init2.stderr
                 return orig_pub(*args, **kwargs)
 
-            with mock.patch.object(crdm, "_publish_staged_into_existing",
+            with mock.patch.object(crdm.rocrate, "_publish_staged_into_existing",
                                    side_effect=_init_during_publish):
                 self.crdm([
                     "export", "rocrate", "--out", target2,
@@ -1954,7 +1942,7 @@ class TestM2(CrdmCase):
             with open(dst_late, "wb") as f:
                 f.write(b"recipient private note\n")
 
-            orig_mat = crdm._materialize_rocrate_files
+            orig_mat = crdm.rocrate._materialize_rocrate_files
 
             def _create_late_then_materialize(*args, **kwargs):
                 os.makedirs(os.path.dirname(src_late), exist_ok=True)
@@ -1962,7 +1950,7 @@ class TestM2(CrdmCase):
                     sf.write(b"source late evidence\n")
                 return orig_mat(*args, **kwargs)
 
-            with mock.patch.object(crdm, "_materialize_rocrate_files",
+            with mock.patch.object(crdm.rocrate, "_materialize_rocrate_files",
                                    side_effect=_create_late_then_materialize):
                 _, err = self.crdm([
                     "export", "rocrate", "--out", target,
@@ -1996,9 +1984,9 @@ class TestM2(CrdmCase):
 
             self.crdm(["decide", d, "--chosen", "stop", "--rationale", "stop"])
 
-            orig_collect = crdm._collect_staged_relpaths
-            orig_replace = crdm._os_replace_retry
-            orig_restore = crdm._restore_file_bytes
+            orig_collect = crdm.rocrate._collect_staged_relpaths
+            orig_replace = crdm.core._os_replace_retry
+            orig_restore = crdm.core._restore_file_bytes
             norm_graph = os.path.normcase(os.path.realpath(graph_p))
             norm_meta = os.path.normcase(os.path.realpath(meta_p))
 
@@ -2016,11 +2004,11 @@ class TestM2(CrdmCase):
                     raise PermissionError("ro-crate-metadata.json held by reader")
                 return orig_restore(path, raw)
 
-            with mock.patch.object(crdm, "_collect_staged_relpaths",
+            with mock.patch.object(crdm.rocrate, "_collect_staged_relpaths",
                                    side_effect=_meta_first_order), \
-                 mock.patch.object(crdm, "_os_replace_retry",
+                 mock.patch.object(crdm.core, "_os_replace_retry",
                                    side_effect=_fail_graph_replace), \
-                 mock.patch.object(crdm, "_restore_file_bytes",
+                 mock.patch.object(crdm.core, "_restore_file_bytes",
                                    side_effect=_fail_meta_restore):
                 _, err = self.crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -2067,8 +2055,8 @@ class TestM2(CrdmCase):
             ip_prev = f.read()
         self.add_claim(title="AfterIP", statement="s")
 
-        orig_aw = crdm._atomic_write_text
-        orig_restore2 = crdm._restore_file_bytes
+        orig_aw = crdm.core._atomic_write_text
+        orig_restore2 = crdm.core._restore_file_bytes
         norm_ip_alias = os.path.normcase(os.path.realpath(ip_alias))
         norm_ip_meta = os.path.normcase(os.path.realpath(ip_meta))
 
@@ -2082,9 +2070,9 @@ class TestM2(CrdmCase):
                 raise PermissionError("locked meta rollback")
             return orig_restore2(p, raw)
 
-        with mock.patch.object(crdm, "_atomic_write_text",
+        with mock.patch.object(crdm.core, "_atomic_write_text",
                                side_effect=_fail_alias_write), \
-             mock.patch.object(crdm, "_restore_file_bytes",
+             mock.patch.object(crdm.core, "_restore_file_bytes",
                                side_effect=_fail_ip_restore):
             _, err_ip = self.crdm([
                 "export", "rocrate", "--out", ip_alias, "--license", "CC0-1.0",
@@ -2107,7 +2095,6 @@ class TestM2(CrdmCase):
         # staged v1) to overwrite v2 back to v1; identical deliveries remain
         # idempotent.
         import subprocess
-        import sys
         import tempfile
         os.makedirs(os.path.join(self.dir, "reports"), exist_ok=True)
         rep = os.path.join(self.dir, "reports", "pilot.txt")
@@ -2122,7 +2109,7 @@ class TestM2(CrdmCase):
 
             # Slow export A stages v1; before A enters target lock, source
             # evidence becomes v2 (same tx!) and fast CLI B publishes v2.
-            orig_lock = crdm._export_target_lock
+            orig_lock = crdm.rocrate._export_target_lock
             interleaved = {"done": False}
 
             def _fast_v2_before_lock(target, *args, **kwargs):
@@ -2131,15 +2118,14 @@ class TestM2(CrdmCase):
                     with open(rep, "wb") as rf:
                         rf.write(b"evidence v2 newer\n")
                     r = subprocess.run(
-                        [sys.executable, crdm.__file__, "export", "rocrate",
+                        [sys.executable, "-m", "credarium", "export", "rocrate",
                          "--out", crate_dir, "--license", "CC0-1.0"],
                         cwd=self.dir, capture_output=True, text=True,
-                        encoding="utf-8",
-                    )
+                        encoding="utf-8", env=subproc_env())
                     self.assertEqual(0, r.returncode, r.stdout + r.stderr)
                 return orig_lock(target, *args, **kwargs)
 
-            with mock.patch.object(crdm, "_export_target_lock",
+            with mock.patch.object(crdm.rocrate, "_export_target_lock",
                                    side_effect=_fast_v2_before_lock):
                 _, err = self.crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -2157,15 +2143,14 @@ class TestM2(CrdmCase):
                 if not interleaved2["done"]:
                     interleaved2["done"] = True
                     r = subprocess.run(
-                        [sys.executable, crdm.__file__, "export", "rocrate",
+                        [sys.executable, "-m", "credarium", "export", "rocrate",
                          "--out", crate_dir, "--license", "CC0-1.0"],
                         cwd=self.dir, capture_output=True, text=True,
-                        encoding="utf-8",
-                    )
+                        encoding="utf-8", env=subproc_env())
                     self.assertEqual(0, r.returncode, r.stdout + r.stderr)
                 return orig_lock(target, *args, **kwargs)
 
-            with mock.patch.object(crdm, "_export_target_lock",
+            with mock.patch.object(crdm.rocrate, "_export_target_lock",
                                    side_effect=_identical_before_lock):
                 self.crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -2186,7 +2171,7 @@ class TestM2(CrdmCase):
         self.crdm(["export", "rocrate", "--out", alias_p, "--license", "CC0-1.0"])
 
         # Case 1: annotation saved to ro-crate-metadata.json during build
-        orig_build = crdm.build_rocrate_1_2
+        orig_build = crdm.rocrate.build_rocrate_1_2
         edited1 = {"done": False}
 
         def _annotate_meta_during_build(*args, **kwargs):
@@ -2202,7 +2187,7 @@ class TestM2(CrdmCase):
                     json.dump(doc, f, ensure_ascii=False, indent=2)
             return res
 
-        with mock.patch.object(crdm, "build_rocrate_1_2",
+        with mock.patch.object(crdm.rocrate, "build_rocrate_1_2",
                                side_effect=_annotate_meta_during_build):
             _, err1 = self.crdm([
                 "export", "rocrate", "--license", "CC0-1.0",
@@ -2232,7 +2217,7 @@ class TestM2(CrdmCase):
                     json.dump(doc, f, ensure_ascii=False, indent=2)
             return res
 
-        with mock.patch.object(crdm, "build_rocrate_1_2",
+        with mock.patch.object(crdm.rocrate, "build_rocrate_1_2",
                                side_effect=_annotate_alias_during_build):
             _, err2 = self.crdm([
                 "export", "rocrate", "--out", alias_p, "--license", "CC0-1.0",
@@ -2289,7 +2274,6 @@ class TestM2(CrdmCase):
         # or Windows NTFS junction pointing outside `crate_root` MUST be
         # rejected before writing outside files.
         import subprocess
-        import sys
         import tempfile
         os.makedirs(os.path.join(self.dir, "reports"), exist_ok=True)
         with open(os.path.join(self.dir, "reports", "pilot.txt"), "wb") as f:
@@ -2342,7 +2326,7 @@ class TestM2(CrdmCase):
             for bad in ("../escape.txt", "/abs.txt", "a\\b.txt", "a/../b.txt"):
                 with contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit):
-                        crdm._safe_crate_member_path(
+                        crdm.rocrate._safe_crate_member_path(
                             target, bad, "staged export member")
 
     def test_rocrate_refresh_ctrl_c_interrupt_rolls_back_and_distinguishes_incomplete(self):
@@ -2353,15 +2337,13 @@ class TestM2(CrdmCase):
         # fails, it MUST report PARTIAL EXPORT + preserve backups and ordinary
         # retry MUST distinguish incomplete previous export from recipient edits.
         import subprocess
-        import sys
         import tempfile
         d = self.add_decision(title="Gate", question="go?", options=["go", "stop"])
 
         def run_cli(cwd, argv):
             return subprocess.run(
-                [sys.executable, crdm.__file__] + argv,
-                cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-            )
+                [sys.executable, "-m", "credarium"] + argv,
+                cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=subproc_env())
 
         with tempfile.TemporaryDirectory() as ws:
             crate_dir = os.path.join(ws, "crate")
@@ -2371,7 +2353,7 @@ class TestM2(CrdmCase):
             graph_p = os.path.join(crate_dir, ".credarium", "graph.jsonl")
             journal_p = os.path.join(crate_dir, ".credarium", "journal.jsonl")
             marker_p = os.path.join(
-                crate_dir, ".credarium", crdm._INCOMPLETE_EXPORT_MARKER)
+                crate_dir, ".credarium", crdm.rocrate._INCOMPLETE_EXPORT_MARKER)
 
             self.crdm(["export", "rocrate", "--out", old_alias,
                      "--license", "CC0-1.0"])
@@ -2384,7 +2366,7 @@ class TestM2(CrdmCase):
 
             self.crdm(["decide", d, "--chosen", "stop", "--rationale", "done"])
 
-            orig_replace = crdm._os_replace_retry
+            orig_replace = crdm.core._os_replace_retry
             norm_graph = os.path.normcase(os.path.realpath(graph_p))
             norm_journal = os.path.normcase(os.path.realpath(journal_p))
 
@@ -2397,7 +2379,7 @@ class TestM2(CrdmCase):
                     raise KeyboardInterrupt()
                 return orig_replace(src, dst, *args, **kwargs)
 
-            with mock.patch.object(crdm, "_os_replace_retry",
+            with mock.patch.object(crdm.core, "_os_replace_retry",
                                    side_effect=_sigint_before_first_replace):
                 _, err_a = self.crdm([
                     "export", "rocrate", "--out", new_alias,
@@ -2420,7 +2402,7 @@ class TestM2(CrdmCase):
                     raise KeyboardInterrupt()
                 return orig_replace(src, dst, *args, **kwargs)
 
-            with mock.patch.object(crdm, "_os_replace_retry",
+            with mock.patch.object(crdm.core, "_os_replace_retry",
                                    side_effect=_sigint_between_graph_and_journal):
                 _, err_b = self.crdm([
                     "export", "rocrate", "--out", new_alias,
@@ -2440,16 +2422,16 @@ class TestM2(CrdmCase):
             self.assertEqual(0, run_cli(crate_dir, ["check", "--deep", "--artifacts"]).returncode)
 
             # Point C: Ctrl+C between replacements AND rollback of graph.jsonl blocked
-            orig_restore = crdm._restore_file_bytes
+            orig_restore = crdm.core._restore_file_bytes
 
             def _fail_graph_restore(path, raw):
                 if os.path.normcase(os.path.realpath(path)) == norm_graph:
                     raise PermissionError("graph.jsonl locked during rollback")
                 return orig_restore(path, raw)
 
-            with mock.patch.object(crdm, "_os_replace_retry",
+            with mock.patch.object(crdm.core, "_os_replace_retry",
                                    side_effect=_sigint_between_graph_and_journal), \
-                 mock.patch.object(crdm, "_restore_file_bytes",
+                 mock.patch.object(crdm.core, "_restore_file_bytes",
                                    side_effect=_fail_graph_restore):
                 _, err_c = self.crdm([
                     "export", "rocrate", "--out", new_alias,
@@ -2515,8 +2497,6 @@ class TestM2(CrdmCase):
             with open(gp, "w", encoding="utf-8", newline="\n") as f:
                 for r in recs:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
-            with open(gp, "rb") as f:
-                g_tampered = f.read()
 
             code_chk, out_chk, _ = run(["check", "--deep"], proj)
             self.assertEqual(1, code_chk, out_chk)
@@ -2589,9 +2569,9 @@ class TestM2(CrdmCase):
                 meta_tx2 = f.read()
             self.crdm(["decide", d, "--chosen", "stop", "--rationale", "stop"])
 
-            orig_collect = crdm._collect_staged_relpaths
-            orig_replace = crdm._os_replace_retry
-            orig_restore = crdm._restore_file_bytes
+            orig_collect = crdm.rocrate._collect_staged_relpaths
+            orig_replace = crdm.core._os_replace_retry
+            orig_restore = crdm.core._restore_file_bytes
             orig_open = builtins.open
             norm_graph = os.path.normcase(os.path.realpath(graph_p))
             norm_meta = os.path.normcase(os.path.realpath(meta_p))
@@ -2615,9 +2595,9 @@ class TestM2(CrdmCase):
                     raise OSError(errno.ENOSPC, "No space left on device")
                 return orig_open(path, *args, **kwargs)
 
-            with mock.patch.object(crdm, "_collect_staged_relpaths", side_effect=_meta_first), \
-                 mock.patch.object(crdm, "_os_replace_retry", side_effect=_fail_graph), \
-                 mock.patch.object(crdm, "_restore_file_bytes", side_effect=_fail_meta_rb), \
+            with mock.patch.object(crdm.rocrate, "_collect_staged_relpaths", side_effect=_meta_first), \
+                 mock.patch.object(crdm.core, "_os_replace_retry", side_effect=_fail_graph), \
+                 mock.patch.object(crdm.core, "_restore_file_bytes", side_effect=_fail_meta_rb), \
                  mock.patch.object(builtins, "open", side_effect=_fail_recovery_json):
                 _, err = self.crdm([
                     "export", "rocrate", "--out", crate_dir,
@@ -2649,9 +2629,9 @@ class TestM2(CrdmCase):
         with open(rep, "wb") as f:
             f.write(b"v1-report-bytes\n")
         e1 = self.add_evidence(title="Run", result="r1", link="reports/run.csv")
-        sha_v1 = crdm._hash_file(rep)
+        sha_v1 = crdm.core._hash_file(rep)
 
-        orig_build = crdm.build_rocrate_1_2
+        orig_build = crdm.rocrate.build_rocrate_1_2
         calls = {"n": 0}
 
         def _modify_after_first_build(*args, **kwargs):
@@ -2662,12 +2642,12 @@ class TestM2(CrdmCase):
                     rf.write(b"v2-updated-report-bytes\n")
             return res
 
-        with mock.patch.object(crdm, "build_rocrate_1_2",
+        with mock.patch.object(crdm.rocrate, "build_rocrate_1_2",
                                side_effect=_modify_after_first_build):
             self.crdm(["export", "rocrate", "--license", "CC0-1.0"], expect=0)
 
         self.assertEqual(2, calls["n"])
-        sha_v2 = crdm._hash_file(rep)
+        sha_v2 = crdm.core._hash_file(rep)
         self.assertNotEqual(sha_v1, sha_v2)
         meta_p = os.path.join(self.dir, "ro-crate-metadata.json")
         with open(meta_p, encoding="utf-8") as f:
@@ -2688,7 +2668,7 @@ class TestM2(CrdmCase):
                 rf.write(("churn-%d\n" % churn["n"]).encode("utf-8"))
             return res
 
-        with mock.patch.object(crdm, "build_rocrate_1_2",
+        with mock.patch.object(crdm.rocrate, "build_rocrate_1_2",
                                side_effect=_always_modify):
             _, err_ch = self.crdm(["export", "rocrate", "--license", "CC0-1.0"],
                                 expect=2)
@@ -2802,8 +2782,8 @@ class TestM2(CrdmCase):
             # Case-sensitive FS: distinct files stay distinct
             with open(p_lower, "wb") as f:
                 f.write(b"x,y\n3,4\n")
-            c1, _ = crdm._canonical_on_disk_relpath(self.dir, "reports/Pilot.csv")
-            c2, _ = crdm._canonical_on_disk_relpath(self.dir, "reports/pilot.csv")
+            c1, _ = crdm.rocrate._canonical_on_disk_relpath(self.dir, "reports/Pilot.csv")
+            c2, _ = crdm.rocrate._canonical_on_disk_relpath(self.dir, "reports/pilot.csv")
             self.assertEqual("reports/Pilot.csv", c1)
             self.assertEqual("reports/pilot.csv", c2)
 
@@ -2888,8 +2868,8 @@ class TestM2(CrdmCase):
 
             self.crdm(["decide", d, "--chosen", "stop", "--rationale", "done"])
 
-            orig_replace = crdm._os_replace_retry
-            orig_remove = crdm._os_remove_retry
+            orig_replace = crdm.core._os_replace_retry
+            orig_remove = crdm.core._os_remove_retry
             norm_graph = os.path.normcase(os.path.realpath(graph_p))
             norm_old = os.path.normcase(os.path.realpath(old_alias))
 
@@ -2904,7 +2884,7 @@ class TestM2(CrdmCase):
                     raise KeyboardInterrupt()
                 return res
 
-            with mock.patch.object(crdm, "_os_replace_retry",
+            with mock.patch.object(crdm.core, "_os_replace_retry",
                                    side_effect=_sigint_after_graph_replace):
                 self.crdm(["export", "rocrate", "--out", new_alias,
                          "--license", "CC0-1.0"], expect=130)
@@ -2929,7 +2909,7 @@ class TestM2(CrdmCase):
                     raise KeyboardInterrupt()
                 return res
 
-            with mock.patch.object(crdm, "_os_remove_retry",
+            with mock.patch.object(crdm.core, "_os_remove_retry",
                                    side_effect=_sigint_after_old_remove):
                 self.crdm(["export", "rocrate", "--out", new_alias,
                          "--license", "CC0-1.0"], expect=130)
@@ -2946,7 +2926,7 @@ class TestM2(CrdmCase):
             ip_tx3 = f.read()
         self.add_claim(title="C_new", statement="tx 4")
 
-        orig_aw = crdm._atomic_write_text
+        orig_aw = crdm.core._atomic_write_text
         norm_ip_meta = os.path.normcase(os.path.realpath(ip_meta))
         norm_ip_alias = os.path.normcase(os.path.realpath(ip_alias))
 
@@ -2960,7 +2940,7 @@ class TestM2(CrdmCase):
                     raise KeyboardInterrupt()
                 return res
 
-            with mock.patch.object(crdm, "_atomic_write_text",
+            with mock.patch.object(crdm.core, "_atomic_write_text",
                                    side_effect=_sigint_after_aw):
                 self.crdm(["export", "rocrate", "--out", ip_alias,
                          "--license", "CC0-1.0"], expect=130)
@@ -2976,7 +2956,6 @@ class TestM2(CrdmCase):
         # backups linked from `.export-in-progress.json` preserve the exact v1
         # report bytes so the crate can be restored and refreshed cleanly.
         import subprocess
-        import sys
         import tempfile
         import time
         os.makedirs(os.path.join(self.dir, "reports"), exist_ok=True)
@@ -3007,7 +2986,7 @@ class TestM2(CrdmCase):
                     "import os, sys, time\n"
                     "sys.path.insert(0, %r)\n"
                     "import credarium as crdm\n"
-                    "orig = crdm._os_replace_retry\n"
+                    "orig = crdm.core._os_replace_retry\n"
                     "target_rep = os.path.normcase(os.path.realpath(%r))\n"
                     "def hook(src, dst, *a, **kw):\n"
                     "    r = orig(src, dst, *a, **kw)\n"
@@ -3016,10 +2995,10 @@ class TestM2(CrdmCase):
                     "            rf.write('ready')\n"
                     "        time.sleep(30)\n"
                     "    return r\n"
-                    "crdm._os_replace_retry = hook\n"
+                    "crdm.core._os_replace_retry = hook\n"
                     "os.chdir(%r)\n"
                     "crdm.main(['export', 'rocrate', '--out', %r, '--license', 'CC0-1.0'])\n"
-                    % (os.path.dirname(crdm.__file__),
+                    % (REPO_ROOT,
                        os.path.join(crate_dir, "reports", "exp.txt"),
                        ready_file, self.dir, crate_dir)
                 )
@@ -3048,7 +3027,7 @@ class TestM2(CrdmCase):
             ], expect=2)
             self.assertIn("INCOMPLETE previous export", err_retry)
 
-            marker = crdm._read_incomplete_export_marker(crate_dir)
+            marker = crdm.rocrate._read_incomplete_export_marker(crate_dir)
             self.assertIsNotNone(marker)
             bak_dir = marker.get("backup_dir")
             self.assertTrue(bak_dir and os.path.isdir(bak_dir), marker)
@@ -3085,14 +3064,14 @@ class TestM2(CrdmCase):
             crate_dir = os.path.join(ws, "crate")
             self.crdm(["export", "rocrate", "--out", crate_dir,
                      "--license", "CC0-1.0"])
-            mp = crdm._incomplete_export_marker_path(crate_dir)
+            mp = crdm.rocrate._incomplete_export_marker_path(crate_dir)
             with open(mp, "w", encoding="utf-8") as f:
-                json.dump({"source_fingerprint": crdm._store_export_fingerprint(s)}, f)
-            planned = crdm._planned_standalone_relpaths(s)
-            crdm._inspect_standalone_target(crate_dir, s, planned, None,
+                json.dump({"source_fingerprint": crdm.rocrate._store_export_fingerprint(s)}, f)
+            planned = crdm.rocrate._planned_standalone_relpaths(s)
+            crdm.rocrate._inspect_standalone_target(crate_dir, s, planned, None,
                                           clean_stale_marker=False)
             self.assertTrue(os.path.isfile(mp))
-            crdm._inspect_standalone_target(crate_dir, s, planned, None,
+            crdm.rocrate._inspect_standalone_target(crate_dir, s, planned, None,
                                           clean_stale_marker=True)
             self.assertFalse(os.path.exists(mp))
 
@@ -3101,10 +3080,10 @@ class TestM2(CrdmCase):
             os.makedirs(os.path.join(init_dir, ".credarium"))
             with open(os.path.join(init_dir, "notes.md"), "w", encoding="utf-8") as f:
                 f.write("notes\n")
-            with open(crdm._incomplete_export_marker_path(init_dir),
+            with open(crdm.rocrate._incomplete_export_marker_path(init_dir),
                       "w", encoding="utf-8") as f:
                 json.dump({
-                    "source_fingerprint": crdm._store_export_fingerprint(s),
+                    "source_fingerprint": crdm.rocrate._store_export_fingerprint(s),
                     "to_tx": s.last_tx(),
                 }, f)
             _, err_inc = self.crdm([
@@ -3149,7 +3128,7 @@ class TestM2(CrdmCase):
             return
         e1 = self.add_evidence(title="LowerLink", result="r", link="reports/pilot.csv")
 
-        orig_validate = crdm._validate_rocrate_1_2
+        orig_validate = crdm.rocrate._validate_rocrate_1_2
         calls = {"n": 0}
 
         def _remove_after_first_validate(*args, **kwargs):
@@ -3159,7 +3138,7 @@ class TestM2(CrdmCase):
                 os.remove(p_upper)
             return res
 
-        with mock.patch.object(crdm, "_validate_rocrate_1_2",
+        with mock.patch.object(crdm.rocrate, "_validate_rocrate_1_2",
                                side_effect=_remove_after_first_validate):
             self.crdm(["export", "rocrate", "--license", "CC0-1.0"], expect=0)
         self.assertEqual(2, calls["n"])
@@ -3194,7 +3173,7 @@ class TestM2(CrdmCase):
             self.assertIn("Pilot.csv", os.listdir(os.path.join(crate_dir, "reports")))
 
             # Rename source to PILOT.csv (same bytes) and refresh
-            crdm._rename_case_only(p_init, p_upper)
+            crdm.rocrate._rename_case_only(p_init, p_upper)
             self.crdm(["export", "rocrate", "--out", crate_dir,
                      "--license", "CC0-1.0"])
             self.assertIn("PILOT.csv", os.listdir(os.path.join(crate_dir, "reports")))
@@ -3326,8 +3305,8 @@ class TestM2(CrdmCase):
 
         s = self.store()
         self.assertEqual("docs/audit.md#7-中文标题锚点", s.nodes[e_anc]["link"])
-        self.assertEqual(crdm._hash_file(p_md), s.nodes[e_anc]["artifact"]["sha256"])
-        self.assertEqual(crdm._hash_file(p_lit), s.nodes[e_lit]["artifact"]["sha256"])
+        self.assertEqual(crdm.core._hash_file(p_md), s.nodes[e_anc]["artifact"]["sha256"])
+        self.assertEqual(crdm.core._hash_file(p_lit), s.nodes[e_lit]["artifact"]["sha256"])
 
         self.crdm(["check", "--deep", "--artifacts"], expect=0)
 
@@ -3431,10 +3410,10 @@ class TestM2(CrdmCase):
             return orig_realpath(p)
 
         with mock.patch("os.path.realpath", side_effect=_alias_realpath):
-            self.assertTrue(crdm._same_path(alias_root, real_proj))
-            self.assertTrue(crdm._is_subpath(
+            self.assertTrue(crdm.core._same_path(alias_root, real_proj))
+            self.assertTrue(crdm.core._is_subpath(
                 os.path.join(real_proj, "sub", "child"), alias_root))
-            self.assertTrue(crdm._is_subpath(
+            self.assertTrue(crdm.core._is_subpath(
                 os.path.join(alias_root, "sub"), real_proj))
 
         # Verify internal redirection inside crate_root is still rejected
@@ -3456,7 +3435,7 @@ class TestM2(CrdmCase):
 
             with mock.patch("os.path.realpath", side_effect=_junc_realpath):
                 with self.assertRaises(SystemExit):
-                    crdm._safe_crate_member_path(
+                    crdm.rocrate._safe_crate_member_path(
                         crate_dir, "reports/r.md", "staged export member")
 
         # Case-only rename refresh when `os.path.normcase` is a no-op (macOS APFS)
@@ -3473,7 +3452,7 @@ class TestM2(CrdmCase):
                 with mock.patch("os.path.normcase", side_effect=lambda p: p):
                     self.crdm(["export", "rocrate", "--out", crate_dir,
                                "--license", "CC0-1.0"])
-                    crdm._rename_case_only(p_init, p_upper)
+                    crdm.rocrate._rename_case_only(p_init, p_upper)
                     self.crdm(["export", "rocrate", "--out", crate_dir,
                                "--license", "CC0-1.0"])
                 self.assertIn("CASETEST.csv",

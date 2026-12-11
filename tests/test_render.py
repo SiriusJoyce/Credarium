@@ -20,12 +20,12 @@ class TestRender(CrdmCase):
 
     def test_render_missing_vendor_fails(self):
         self.add_claim(statement="s", title="t")
-        orig = crdm.VENDOR_JS
-        crdm.VENDOR_JS = "does-not-exist.js"
+        orig = crdm.core.VENDOR_JS
+        crdm.core.VENDOR_JS = "does-not-exist.js"
         try:
             code, out, err = run(["render"], self.dir)
         finally:
-            crdm.VENDOR_JS = orig
+            crdm.core.VENDOR_JS = orig
         self.assertEqual(2, code)
         self.assertIn("missing", err)
 
@@ -40,14 +40,15 @@ class TestRender(CrdmCase):
 
     def test_render_escapes_script_breakout(self):
         self.add_claim(
-            statement='</script><script>window.CRDM_REVIEW_MARKER=1</script>',
+            statement='</script><script>window.CRDM_REVIEW_MARKER=1</script> <!--<script>',
             title="x")
         self.crdm(["render"])
         p = os.path.join(self.dir, ".credarium", "graph.html")
         with open(p, encoding="utf-8") as f:
             html = f.read()
         self.assertNotIn("</script><script>window.CRDM_REVIEW_MARKER", html)
-        self.assertIn("<\\/script>", html)
+        self.assertNotIn("<!--<script", html)
+        self.assertIn("\\u003c/script>", html)
         self.assertNotIn("CRDM_REVIEW_MARKER=1</script>", html)
 
     def test_render_rebases_relative_links(self):

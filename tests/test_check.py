@@ -19,7 +19,7 @@ class TestCheck(CrdmCase):
                  "inquiry=closed", "inquiry_note=定案", "--note", "n"])
         out = self.check_out()
         self.assertIn("premise %s is refuted" % prem, out)
-        code = self.crdm(["check"], expect=None)
+        self.crdm(["check"], expect=1)
         self.assertIn("errors", out)
 
     def test_supported_with_unresolved_refutes(self):
@@ -200,7 +200,7 @@ class TestCheck(CrdmCase):
         self.assertIn(c, s.nodes)               # snapshot untouched
 
     def test_rebuild_refuses_on_journal_gap(self):
-        import json, os
+        import os
         self.add_claim(statement="s1")
         self.add_claim(statement="s2")
         jp = os.path.join(self.dir, ".credarium", "journal.jsonl")
@@ -234,7 +234,7 @@ class TestCheck(CrdmCase):
 
     def test_rebuild_refuses_when_journal_gone_and_snapshot_bad(self):
         import os
-        c = self.add_claim(statement="s")
+        self.add_claim(statement="s")
         jp = os.path.join(self.dir, ".credarium", "journal.jsonl")
         gp = os.path.join(self.dir, ".credarium", "graph.jsonl")
         os.remove(jp)
@@ -381,13 +381,13 @@ class TestCheck(CrdmCase):
                  "to": "C-%04d" % (i + 1), "why": None, "strength": None,
                  "resolved": None, "created": "2026-12-01T00:00:00+00:00"}
             s._index_put_edge(crdm.edge_key(e), e)
-        self.assertIsNone(crdm._requires_cycle(s))
+        self.assertIsNone(crdm.schema._requires_cycle(s))
         # Close a 1,150-node cycle
         back = {"kind": "edge", "from": "C-%04d" % n, "relation": "requires",
                 "to": "C-0001", "why": None, "strength": None,
                 "resolved": None, "created": "2026-12-01T00:00:00+00:00"}
         s._index_put_edge(crdm.edge_key(back), back)
-        cyc = crdm._requires_cycle(s)
+        cyc = crdm.schema._requires_cycle(s)
         self.assertIsNotNone(cyc)
         self.assertEqual(n + 1, len(cyc))
         self.assertEqual(cyc[0], cyc[-1])

@@ -4,13 +4,16 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.9", "3.11", "3.12"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
         exclude:
           - os: ubuntu-latest
             python-version: "3.9"
@@ -27,7 +30,7 @@ jobs:
         run: python -W error::ResourceWarning -m unittest discover -s tests -v
       - name: Run 5-minute sensor handoff demo
         run: python -W error::ResourceWarning examples/synthetic-sensor/handoff_demo.py --quiet
-      - name: Verify package build, CLI entry point, and offline render
+      - name: Verify package build, offline install, CLI entry points, and render
         shell: python
         run: |
           import os, subprocess, sys, tempfile, venv
@@ -41,15 +44,18 @@ jobs:
               crdm = os.path.join(vdir, bin_dir, "crdm")
               credarium = os.path.join(vdir, bin_dir, "credarium")
               subprocess.check_call([py, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"])
-              subprocess.check_call([py, "-m", "pip", "install", "--no-deps", os.getcwd()])
+              subprocess.check_call([py, "-m", "pip", "install", "--no-build-isolation", "--no-deps", os.getcwd()])
               ver = subprocess.check_output([crdm, "--version"], text=True).strip()
               ver_full = subprocess.check_output([credarium, "--version"], text=True).strip()
-              print("Installed credarium / crdm version:", ver_full, "/", ver)
-              assert ver and ver == ver_full, "version mismatch"
+              ver_mod = subprocess.check_output([py, "-m", "credarium", "--version"], text=True).strip()
+              print("Installed credarium / crdm / -m version:", ver_full, "/", ver, "/", ver_mod)
+              if not (ver and ver == ver_full == ver_mod):
+                  raise AssertionError("version mismatch")
               subprocess.check_call([crdm, "init", "--synthetic"], cwd=pdir)
               batch = os.path.abspath(os.path.join("examples", "synthetic-sensor", "batch.json"))
               subprocess.check_call([crdm, "add", "--json-file", batch], cwd=pdir)
-              subprocess.check_call([crdm, "check", "--deep"], cwd=pdir)
+              subprocess.check_call([crdm, "check", "--deep", "--json"], cwd=pdir)
               subprocess.check_call([crdm, "view"], cwd=pdir)
               subprocess.check_call([credarium, "render"], cwd=pdir)
-              assert os.path.exists(os.path.join(pdir, ".credarium", "graph.html"))
+              if not os.path.exists(os.path.join(pdir, ".credarium", "graph.html")):
+                  raise AssertionError("missing rendered graph.html")

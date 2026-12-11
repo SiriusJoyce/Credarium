@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""5-minute Sensor Handoff Benchmark Demo for credarium (v0.2.0).
+"""5-minute Sensor Handoff Benchmark Demo for credarium (v0.2.1).
 
 Demonstrates the core handoff benchmark question:
   "The evidence that led us to continue yesterday was revised today.
@@ -116,10 +116,14 @@ def run_demo(workdir, quiet=False):
     # Verify Never-Silent-Cascade invariant before review
     s_mid = crdm.Store(workdir)
     s_mid.load(readonly=True)
-    assert s_mid.nodes["C-002"]["verdict"] == "supported"
-    assert s_mid.nodes["C-003"]["verdict"] == "supported"
-    assert s_mid.nodes["D-001"]["status"] == "made"
-    assert s_mid.nodes["D-001"]["chosen"] == "继续全基线"
+    for cond, desc in (
+        (s_mid.nodes["C-002"]["verdict"] == "supported", "C-002 verdict mutated"),
+        (s_mid.nodes["C-003"]["verdict"] == "supported", "C-003 verdict mutated"),
+        (s_mid.nodes["D-001"]["status"] == "made", "D-001 status mutated"),
+        (s_mid.nodes["D-001"]["chosen"] == "继续全基线", "D-001 chosen mutated"),
+    ):
+        if not cond:
+            raise AssertionError("Never-Silent-Cascade violated: " + desc)
 
     # --- Day 2: Explicit researcher/agent review & decision update ---
     log("=== Day 2 (Session B): Explicit review & decision pivot/stop ===")
