@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""5-minute Sensor Handoff Benchmark Demo for credarium (v0.2.1).
+"""5-minute Sensor Handoff Demo for credarium (v0.2.1).
 
-Demonstrates the core handoff benchmark question:
+Demonstrates the core handoff workflow:
   "The evidence that led us to continue yesterday was revised today.
    Which decisions must now be re-reviewed, and why?"
 
@@ -42,7 +42,7 @@ def _run_crdm(argv, cwd):
 
 
 def run_demo(workdir, quiet=False):
-    """Execute the full Day 1 -> Day 2 handoff benchmark workflow in `workdir`.
+    """Execute the full Day 1 -> Day 2 handoff demo workflow in `workdir`.
     Returns a dict of captured outputs for verification."""
     def log(msg=""):
         if not quiet:
@@ -104,7 +104,7 @@ def run_demo(workdir, quiet=False):
           "result=修正噪声注入脚本后 SNR 10dB AUC 下降 0.045 (> 0.03)",
           "--note", "原抗噪实验脚本有缺陷"])                           # E-006
 
-    # Handoff Benchmark check: no silent cascade; stale resolutions and
+    # Handoff check: no silent cascade; stale resolutions and
     # affected decisions are explicitly surfaced.
     day2_check, _ = step(["check"], expect=1)
     day2_view, _ = step(["view"], expect=0)

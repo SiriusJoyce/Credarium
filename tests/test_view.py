@@ -185,6 +185,7 @@ class TestView(CrdmCase):
         new = self.store().nodes["D-002"]
         self.assertEqual(["A", "C"], new["options"])
         self.assertEqual("C", new["chosen"])
+        self.assertEqual("made", new["status"])
 
 
 if __name__ == "__main__":

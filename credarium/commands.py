@@ -19,6 +19,7 @@ from .core import (
     REL_RESOLVABLE,
     SUPERSEDE_FIELDS,
     _node_label,
+    _resolve_note,
     _same_path,
     _short_text,
     die,
@@ -49,23 +50,6 @@ from .schema import (
 )
 from .store import Store, _load, _store, find_root
 from .render import _validate_agent_block_target, _write_agent_block
-
-
-def _resolve_note(args):
-    """Resolve --note or --note-file into a single note string or None."""
-    note = getattr(args, "note", None)
-    note_file = getattr(args, "note_file", None)
-    if note is not None and note_file is not None:
-        die("specify at most one of --note or --note-file")
-    if note_file is not None:
-        try:
-            with open(note_file, encoding="utf-8") as f:
-                note = f.read().strip()
-        except (OSError, UnicodeError) as ex:
-            die("cannot read --note-file %s: %s" % (note_file, ex))
-        if not note:
-            die("--note-file %s is empty" % note_file)
-    return note
 
 
 def _unmigrated_edges_for(store, old_id):
@@ -179,8 +163,8 @@ def cmd_upgrade(args):
         new_meta = copy.deepcopy(store.meta)
         new_meta["format"] = FORMAT_NAME
         new_meta["version"] = FORMAT_VERSION
-        note = args.note or ("upgrade format version %d -> %d"
-                             % (cur_ver, FORMAT_VERSION))
+        note = _resolve_note(args) or ("upgrade format version %d -> %d"
+                                       % (cur_ver, FORMAT_VERSION))
         tx = store.commit(
             [{"op": "put", "rec": new_meta, "prev": prev_meta}],
             "upgrade", note)
@@ -196,6 +180,7 @@ def cmd_add(args):
         store.load()
         prev_meta = copy.deepcopy(store.meta)
         ntype = args.kind_pos
+        used_note_as_rationale = False
         if ntype == "claim":
             spec = {
                 "title": args.title, "area": args.area, "tags": args.tag or [],
@@ -211,18 +196,24 @@ def cmd_add(args):
                 "limits": args.limits, "link": args.link, "date": args.date,
             }
         elif ntype == "decision":
+            status = "made" if args.chosen else "pending"
+            rationale = args.rationale
+            used_note_as_rationale = False
+            if status == "made" and not rationale and note:
+                rationale = note
+                used_note_as_rationale = True
             spec = {
                 "title": args.title, "area": args.area, "tags": args.tag or [],
                 "question": args.question, "options": args.option or [],
-                "chosen": args.chosen, "rationale": args.rationale,
+                "chosen": args.chosen, "rationale": rationale,
                 "continue_if": args.continue_if, "pivot_if": args.pivot_if,
-                "stop_if": args.stop_if, "status": "pending",
+                "stop_if": args.stop_if, "status": status,
             }
         else:
             die("unknown node kind %r" % ntype)
         rec = node_from_spec(store, ntype, spec, allow_kind_alias=False)
         rec["id"] = store.alloc_id(rec["type"])
-        validate_node(rec)
+        validate_node(rec, require_content=True)
         ops = [{"op": "put", "rec": store.meta, "prev": prev_meta},
                {"op": "put", "rec": rec, "prev": None}]
         tx = store.commit(ops, "add %s" % rec["type"], note)
@@ -232,6 +223,15 @@ def cmd_add(args):
             "crdm: note: %s was added with verdict=supported and no supports "
             "edge yet; link evidence with `crdm link <E-id> supports %s "
             "--strength ...`\n" % (rec["id"], rec["id"]))
+    elif rec["type"] == "decision" and rec.get("status") == "made":
+        if used_note_as_rationale:
+            sys.stderr.write(
+                "crdm: note: --rationale not provided; using --note as "
+                "decision rationale\n")
+        elif not rec.get("rationale"):
+            sys.stderr.write(
+                "crdm: warning: %s added as made without --rationale "
+                "(use supersede to add rationale)\n" % rec["id"])
 
 
 def cmd_add_json(args):
@@ -280,7 +280,7 @@ def cmd_add_json(args):
                     die("duplicate ref %r" % ref_val)
             rec = node_from_spec(store, ntype, spec, allow_kind_alias=True)
             rec["id"] = store.alloc_id(ntype)
-            validate_node(rec)
+            validate_node(rec, require_content=True)
             if ntype == "evidence" and rec.get("link") \
                     and not core._is_remote_link(rec["link"]) \
                     and not core._is_outside_root_link(store.root, rec["link"]):
@@ -479,6 +479,9 @@ def cmd_set(args):
                 % (args.id, ", ".join(sorted(bad)), args.id, sample, args.id))
         if not note and ("verdict" in kv or "inquiry" in kv):
             die("changing verdict/inquiry requires --note (or --note-file)")
+        if "title" in kv and (not isinstance(kv["title"], str)
+                              or not kv["title"].strip()):
+            die("title cannot be empty")
         new = copy.deepcopy(old)
         new.update(kv)
         if t == "evidence" and "link" in kv:
@@ -542,6 +545,14 @@ def cmd_supersede(args):
                 die("cannot override %r" % k)
             if k not in SUPERSEDE_FIELDS[t]:
                 die("%s: unknown field %r for %s" % (args.id, k, t))
+        if "title" in kv and (not isinstance(kv["title"], str)
+                              or not kv["title"].strip()):
+            die("title cannot be empty")
+        if t == "decision" and "options" in kv and (
+                not kv["options"]
+                or any(not isinstance(o, str) or not o.strip()
+                       for o in kv["options"])):
+            die("decision requires at least one non-empty option")
         # Preview next ID without mutating store
         sim_store = copy.deepcopy(store)
         nid = sim_store.alloc_id(t)
@@ -551,15 +562,20 @@ def cmd_supersede(args):
                 new.pop("retire_note", None)
             else:
                 new[k] = v
+        if (t == "decision" and "chosen" in kv and kv["chosen"]
+                and "status" not in kv and new.get("status") == "pending"):
+            new["status"] = "made"
         new.update({"id": nid, "created": now_iso(), "updated": now_iso(),
                     "superseded_by": None})
         validate_node(new)
         unmig, res_edges = _unmigrated_edges_for(store, args.id)
         print("## supersede dry-run: %s -> %s (new %s)\n"
               % (_node_label(old), nid, t))
-        if kv:
+        changed_keys = sorted(
+            set(kv) | ({"status"} if new.get("status") != old.get("status") else set()))
+        if changed_keys:
             print("changed fields:")
-            for k in sorted(kv):
+            for k in changed_keys:
                 print("- %s: %r -> %r" % (k, old.get(k), new.get(k)))
         else:
             print("changed fields: (none — verbatim revision copy)")
@@ -599,6 +615,14 @@ def cmd_supersede(args):
                 die("cannot override %r" % k)
             if k not in SUPERSEDE_FIELDS[t]:
                 die("%s: unknown field %r for %s" % (args.id, k, t))
+        if "title" in kv and (not isinstance(kv["title"], str)
+                              or not kv["title"].strip()):
+            die("title cannot be empty")
+        if t == "decision" and "options" in kv and (
+                not kv["options"]
+                or any(not isinstance(o, str) or not o.strip()
+                       for o in kv["options"])):
+            die("decision requires at least one non-empty option")
         prev_meta = copy.deepcopy(store.meta)
         new = copy.deepcopy(old)
         for k, v in kv.items():
@@ -606,6 +630,9 @@ def cmd_supersede(args):
                 new.pop("retire_note", None)
             else:
                 new[k] = v
+        if (t == "decision" and "chosen" in kv and kv["chosen"]
+                and "status" not in kv and new.get("status") == "pending"):
+            new["status"] = "made"
         if t == "evidence":
             if store.meta.get("version", FORMAT_VERSION) >= 2:
                 art = core._capture_artifact(store.root, new.get("link"))

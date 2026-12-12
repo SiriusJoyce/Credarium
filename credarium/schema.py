@@ -130,11 +130,18 @@ def _reject_superseded(store, nid, context=None):
             % (prefix, nid, hint, latest))
 
 
-def validate_node(rec):
-    """Strict write-time validation on top of `node_schema_errors`."""
+def validate_node(rec, require_content=False):
+    """Strict write-time validation on top of `node_schema_errors`.
+    When `require_content=True` (new records), also enforces non-empty `title`
+    and at least one non-empty option on decisions while leaving
+    `node_schema_errors` tolerant of legacy stores."""
     probs = node_schema_errors(rec)
     if probs:
         die("%s: %s" % (rec.get("id", "?"), "; ".join(probs)))
+    if require_content:
+        title = rec.get("title")
+        if not isinstance(title, str) or not title.strip():
+            die("%s: missing/empty required field 'title'" % rec.get("id", "?"))
     t = rec["type"]
     if t == "claim":
         if rec.get("inquiry") in ("paused", "closed") \
@@ -144,10 +151,17 @@ def validate_node(rec):
             die("assumed claim cannot be refuted")
     elif t == "decision":
         opts = rec.get("options") or []
+        if require_content and (
+                not opts or any(not isinstance(o, str) or not o.strip()
+                                for o in opts)):
+            die("%s: decision requires at least one non-empty option"
+                % rec.get("id", "?"))
         if rec.get("chosen") and rec["chosen"] not in opts:
             die("chosen must be one of options")
         if rec.get("status") == "made" and not rec.get("chosen"):
             die("status=made requires chosen")
+        if rec.get("status") == "pending" and rec.get("chosen"):
+            die("status=pending cannot set chosen (omit chosen, or use status=made)")
 
 
 def _resolved_by_ids(e):
@@ -457,7 +471,7 @@ def node_from_spec(store, ntype, spec, allow_kind_alias=False):
             "continue_if": spec.get("continue_if"),
             "pivot_if": spec.get("pivot_if"),
             "stop_if": spec.get("stop_if"),
-            "status": spec.get("status") or "pending",
+            "status": spec.get("status") or ("made" if spec.get("chosen") else "pending"),
         })
         if spec.get("retire_note") is not None:
             rec["retire_note"] = spec.get("retire_note")

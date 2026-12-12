@@ -1,87 +1,281 @@
-# Model and CLI
+# Credarium model and CLI
 
-Use the CLI from the research project directory. `crdm` is shorthand for the installed `credarium` / `crdm` CLI or the interpreter and absolute script path described in [SKILL.md](../SKILL.md). The node IDs below are illustrative; use IDs returned by the current graph. `crdm COMMAND --help` lists command flags.
+Run commands from the research project using `crdm` or `python -m credarium`.
+Use the actual IDs returned by the CLI. `crdm COMMAND --help` lists available
+flags.
 
-Initialize a project with `crdm init [--areas a,b] [--license <URI>] [--no-agents-md]`. By default `init` appends a guarded `<!-- credarium:block begin -->` section to `AGENTS.md`; pass `--no-agents-md` to leave `AGENTS.md` untouched.
+## Project initialization
 
-When adding individual nodes via `crdm add`:
-- `claim`: requires `--title`, `--statement`
-- `evidence`: requires `--title`, `--kind` (`experiment`/`derivation`/`literature`/`observation`), `--result`
-- `decision`: requires `--title`, `--question`, and at least one `--option`
-- Repeatable CLI flags `--tag` and `--option` take one value per flag (`--tag a --tag b`, `--option X --option Y`), whereas `set` / `supersede` take comma-separated values (`tags=a,b`) and batch JSON takes arrays (`"tags": ["a", "b"]`).
-
-## Records and revisions
-
-| Type | Content: change with `supersede` | Metadata: change with `set` |
-| --- | --- | --- |
-| claim | `statement`, `scope` | `title`, `area`, `tags`, `verdict`, `inquiry`, `inquiry_note`, `assumed`, `confidence` |
-| evidence | `ekind`, `result`, `limits` | `title`, `area`, `tags`, `link`, `date` |
-| decision | `question`, `options`, `chosen`, `rationale`, `continue_if`, `pivot_if`, `stop_if` | `title`, `area`, `tags`; `status` changes via `decide` |
-
-Claim verdicts are `untested`, `supported`, `contested`, or `refuted`. Inquiry is independently `active`, `paused`, or `closed`; paused/closed requires `inquiry_note`. `assumed` marks an unproven premise being relied on; it cannot coexist with `refuted`. Optional confidence is `low`, `medium`, or `high`.
-
-Evidence kinds are `experiment`, `derivation`, `literature`, and `observation`. The CLI accepts `--kind`; batch JSON uses `ekind` because `kind` is the storage record discriminator. Report links are relative to the research project root or an HTTP(S) URL.
-
-A decision starts `pending`. `decide --chosen` makes it `made`; the choice must belong to `options`, or be added using `--option`. Use `--rationale` for the decision's reason; if omitted on a decision with no rationale yet, `--note` is used as a fallback (and omitting both prints a warning). `retire ID --note "..."` archives a pending or made decision as `retired` (hidden from active frontier views). Current made decisions remain in `view` until superseded or retired. Superseded nodes cannot be mutated by `set`, `decide`, `retire`, `link`, or `resolve`.
-
-`supersede` copies the old fields unless overridden, including statuses and rationale; pass `--dry-run` to preview the new ID, changed fields, and unmigrated edges without writing. It creates a new ID and revision edge, leaves other edges on the old version, and prints every unmigrated edge with suggested `relink` commands. `relink SRC REL DST --as NEW` (or `--to-latest`) automatically replaces whichever endpoint is superseded while verifying revision lineage (pass `--allow-unrelated` only when intentionally crossing lineages; `--from NEW` / `--to NEW` remain supported). `relink` preserves the edge's `resolved` marker, so reopen a gap explicitly if its earlier resolution no longer applies.
-
-To explicitly retract a claim while preserving audit history, use `crdm retract ID --reason "..." [--replacement NEW] [--unassume]`: it sets `verdict=refuted`, `inquiry=closed`, `inquiry_note=<reason>`, and prints affected downstream items without auto-cascading their verdicts. Write commands also accept `--note-file <utf8-path>` as an alternative to `--note` (useful for multi-word/multi-line notes on Windows PowerShell).
-
-For larger graphs, use three-scale navigation (`crdm map` → `crdm view` → `crdm focus ID --hops 2`), reversible structural folding (`crdm fold ID --note "..."` / `crdm fold ID --unfold --note "..."`; refuses 0-member folds when no exclusive upstream nodes exist), preview-first consolidation (`crdm consolidate C-001 C-002 --title ... --statement ... [--apply --carry-scope --note "..."]`, preserving all colliding resolution bases and multi-round provenance while refusing silent truncation or `requires` cycles), full artifact hash verification (`crdm check --artifacts` / `crdm check --deep`; `set link` preserves recorded digests and requires `supersede` when report bytes change), explicit format upgrades for legacy/mixed v1 stores (`crdm upgrade`), and RO-Crate 1.2 export (`crdm export rocrate --license <URI-or-notice> [--out DIR]`, or configure a default dataset license via `crdm init --license ...`). Passing a `.json` path inside the project writes metadata in place; passing a separate `--out DIR` builds a **self-contained standalone package** that copies `.credarium/` and every linked local evidence file (be mindful if evidence links point to large binary/model files).
-
-Example mutations, applied only when the stated change is justified:
-
-```text
-crdm set C-001 inquiry=paused "inquiry_note=Await independent data" --note "Validation paused"
-crdm set C-001 tags=validation,holdout
-crdm decide D-001 --chosen continue --rationale "Proceed subject to held-out confirmation"
-crdm supersede D-001 options=continue,stop chosen=stop "rationale=Replication failed" --note "Revise decision"
-crdm supersede C-001 "scope=MyGene2 n=121 only" --dry-run
-crdm relink D-001 requires C-001 --as D-002 --note "Reviewed replacement decision dependency"
-crdm retract C-007 --reason "Overgeneralized beyond MyGene2 subset" --replacement C-008
-crdm resolve E-001 insufficient C-001 --by E-002 --note "Independent validation addressed this gap"
-crdm resolve E-001 insufficient C-001 --unresolve --note "Revised scope reopens the gap"
-crdm check --since-tx 3 --strict --json
+```bash
+crdm init --areas gate,robustness
 ```
 
-`set` on verdict/inquiry and every `supersede`, `relink`, `unlink`, or `resolve` operation require a note. `tags` accepts comma-separated values in `set` and `supersede`; changing `options` in place is disallowed, so use `supersede`. Quote a whole `key=value` argument when it contains spaces.
+| Flag | Effect |
+| --- | --- |
+| `--areas a,b` | Record initial topic areas |
+| `--synthetic` | Mark the project as fictional |
+| `--license TEXT` | Store the default dataset license (SPDX URI or text notice) |
+| `--no-agents-md` | Leave `AGENTS.md` unchanged |
+
+By default `init` adds or updates a managed `<!-- credarium:block begin -->`
+section in `AGENTS.md`.
+
+## Creating records
+
+Every new record requires a non-empty `--title`.
+
+| Record | Required flags | Common optional flags |
+| --- | --- | --- |
+| Claim | `--title`, `--statement` | `--scope`, `--area`, `--tag`, `--verdict`, `--assumed`, `--confidence` |
+| Evidence | `--title`, `--kind`, `--result` | `--limits`, `--link`, `--date`, `--area`, `--tag` |
+| Decision | `--title`, `--question`, at least one `--option` | `--continue-if`, `--pivot-if`, `--stop-if`, `--chosen`, `--rationale`, `--area`, `--tag` |
+
+Repeat `--tag` and `--option` for multiple values.
+
+Evidence kinds are `experiment`, `derivation`, `literature`, and
+`observation`. Use `--kind` in individual CLI calls and `ekind` in batch JSON
+(`kind` is the storage record discriminator).
+
+```bash
+crdm add claim --title "Transfer" --statement "A improves held-out accuracy" --scope "Dataset A"
+crdm add evidence --title "Pilot" --kind experiment --result "Accuracy increased by 0.02" --limits "One seed"
+crdm add decision --title "Replication" --question "Repeat the study?" --option repeat --option stop
+```
+
+Use the returned IDs for subsequent commands.
+
+## Fields and revisions
+
+| Type | Revise with `supersede` | Update with `set` |
+| --- | --- | --- |
+| Claim | `statement`, `scope` | `title`, `area`, `tags`, `verdict`, `inquiry`, `inquiry_note`, `assumed`, `confidence` |
+| Evidence | `ekind`, `result`, `limits` | `title`, `area`, `tags`, `link`, `date` |
+| Decision | `question`, `options`, `chosen`, `rationale`, `continue_if`, `pivot_if`, `stop_if` | `title`, `area`, `tags` (`status` via `decide` / `retire` / `supersede`) |
+
+`set` and `supersede` accept `key=value` arguments. Quote the entire argument
+when it contains spaces. Use comma-separated lists for `tags` and `options`.
+
+Write commands accept `--note "..."` or `--note-file <utf8-path>` (useful for
+multi-word or multi-line notes on Windows PowerShell).
+
+### Claims
+
+- Verdict — `untested`, `supported`, `contested`, `refuted`.
+- Inquiry — `active`, `paused`, `closed`.
+- Confidence — `low`, `medium`, `high`.
+- `paused` and `closed` require `inquiry_note`.
+- An assumed claim cannot have a `refuted` verdict.
+
+Changing `verdict` or `inquiry` requires a transaction note.
+
+```bash
+crdm set C-001 inquiry=paused "inquiry_note=Await independent data" --note "Validation paused"
+crdm set C-001 tags=validation,holdout
+```
+
+### Decisions
+
+A decision starts `pending` unless `--chosen` is supplied during creation (in
+which case it is created directly as `made`; `--chosen` must be one of
+`--option`).
+
+For an existing `pending` decision, use `decide` to mark it `made`. The choice
+must exist in `options` or be added with `--option`. Use `--rationale` for the
+reason; if omitted on a decision with no rationale yet, `--note` is used as a
+fallback. `retire` archives a `pending` or `made` decision as `retired`.
+
+```bash
+crdm decide D-001 --chosen repeat --rationale "Independent confirmation needed"
+crdm retire D-001 --note "Research direction discontinued"
+```
+
+Decision conditions (`continue_if`, `pivot_if`, `stop_if`) are recorded text;
+evaluate them explicitly. Made decisions remain eligible for `view` until
+superseded or retired (subject to area filters and display budget).
 
 ## Relations
 
-| Relation | Direction | Required fields |
-| --- | --- | --- |
-| supports | evidence/claim -> claim | `strength`: weak, moderate, strong |
-| refutes | evidence/claim -> claim | `strength`, `why` |
-| insufficient | evidence/claim -> claim | `why`: what remains missing |
-| requires | claim/decision -> claim | none |
-| informs | evidence/claim -> decision | none |
-| motivates | decision -> claim | none |
-| supersedes | new -> old, same type | created by `supersede` |
+| Relation | Source | Target | Required arguments |
+| --- | --- | --- | --- |
+| `supports` | Evidence or claim | Claim | `--strength` |
+| `refutes` | Evidence or claim | Claim | `--strength`, `--why` |
+| `insufficient` | Evidence or claim | Claim | `--why` |
+| `requires` | Claim or decision | Claim | None |
+| `informs` | Evidence or claim | Decision | None |
+| `motivates` | Decision | Claim | None |
+| `supersedes` | New revision | Previous revision | Managed internally by `supersede` |
 
-An edge is unique by `(from, relation, to)`. Only `refutes` and `insufficient` can be resolved; their resolution records a note, time, and optional existing `--by` node. Resolution records a judgment that the issue was addressed, not an automatic proof or verdict update.
+Strength values are `weak`, `moderate`, and `strong`.
+
+```bash
+crdm link E-001 supports C-001 --strength weak
+crdm link D-001 requires C-001
+crdm link E-001 informs D-001
+```
+
+An edge is unique by `(from, relation, to)`.
+
+Only `refutes` and `insufficient` edges can be resolved.
+
+```bash
+crdm resolve E-001 insufficient C-001 --by E-002 --note "Independent replication completed"
+crdm resolve E-001 insufficient C-001 --unresolve --note "Replication result revised"
+```
+
+Resolution records a judgment. It does not automatically update a claim verdict.
+
+## Revising and retracting records
+
+Preview a content revision before committing it (`--dry-run` does not require
+a note; committing `supersede` requires `--note` or `--note-file`).
+
+```bash
+crdm supersede C-001 "scope=Dataset A only" --dry-run
+crdm supersede C-001 "scope=Dataset A only" --note "Correct scope"
+```
+
+A revision receives a new ID and inherits previous fields unless overridden.
+Existing edges stay on the old version. Superseded nodes cannot be mutated by
+`set`, `decide`, `retire`, `link`, or `resolve`.
+
+Review each unmigrated edge before migrating it.
+
+```bash
+crdm relink D-001 requires C-001 --as C-002 --note "Reviewed revised premise"
+```
+
+- `--as NEW` and `--to-latest` infer the endpoint only when **exactly one**
+  endpoint is superseded, and verify revision lineage (pass `--allow-unrelated`
+  only when intentionally crossing lineages).
+- Use `--from NEW` or `--to NEW` to replace one endpoint explicitly (if both
+  endpoints were superseded, migrate one endpoint at a time).
+- `relink` preserves any `resolved` marker; recheck whether the earlier
+  resolution still applies, and use `resolve --unresolve` if not.
+- Use `unlink` with a note when an edge no longer applies.
+
+Retract a claim explicitly:
+
+```bash
+crdm impact C-001
+crdm retract C-001 --reason "Claim exceeded the evaluated scope"
+```
+
+Retraction sets `verdict=refuted`, `inquiry=closed`, and `inquiry_note`, then
+prints downstream impact without auto-cascading. An `assumed` claim also
+requires `--unassume`. `--replacement NEW` records a replacement claim ID in
+`inquiry_note` without migrating dependencies.
 
 ## Batch input
 
-Use `crdm add --json-file batch.json` for an atomic batch (on Windows/PowerShell, write a UTF-8 `.json` file and pass its path rather than piping via `-` stdin). Local `$ref` names refer only to nodes within that batch; existing nodes use their actual IDs, and on success the CLI prints `refs: $ref->ID, ...` so follow-up commands can reference the assigned IDs immediately. This small example illustrates claims, evidence, decisions, tags, and typed edges (fictional):
+Use `crdm add --json-file batch.json` to submit related records and edges in
+one atomic transaction (on Windows PowerShell, write a UTF-8 `.json` file and
+pass its path rather than piping via `-` stdin).
+
+Use UTF-8 JSON, arrays for list fields (`tags`, `options`), and local `$ref`
+names for new nodes within the batch. Existing nodes use their actual IDs.
 
 ```json
 {
   "nodes": [
-    {"ref": "$claim", "type": "claim", "title": "Transfer benefit", "statement": "The method improves held-out prediction", "tags": ["transfer", "pilot"]},
-    {"ref": "$pilot", "type": "evidence", "title": "Pilot", "ekind": "experiment", "result": "Exploratory positive signal", "limits": "No held-out confirmation", "link": "reports/pilot.md"},
-    {"ref": "$dec", "type": "decision", "title": "Scale benchmark", "question": "Run full held-out benchmark?", "options": ["run-full", "hold"], "continue_if": "Pilot beats baseline", "stop_if": "Gain < 0.02"}
+    {
+      "ref": "$c",
+      "type": "claim",
+      "title": "Held-out gain",
+      "statement": "A beats B on held-out data.",
+      "scope": "Split S"
+    },
+    {
+      "ref": "$e",
+      "type": "evidence",
+      "title": "Pilot",
+      "ekind": "experiment",
+      "result": "A scored 0.81 on validation.",
+      "limits": "B was not evaluated."
+    }
   ],
   "edges": [
-    {"from": "$pilot", "relation": "supports", "to": "$claim", "strength": "weak"},
-    {"from": "$pilot", "relation": "insufficient", "to": "$claim", "why": "Held-out confirmation missing"},
-    {"from": "$pilot", "relation": "informs", "to": "$dec"}
+    {
+      "from": "$e",
+      "relation": "insufficient",
+      "to": "$c",
+      "why": "No comparison on split S."
+    }
   ]
 }
 ```
 
-## Reading the result
+Successful batches print `refs: $ref->ID, ...` so follow-up commands can use
+the assigned IDs directly.
 
-`view --area NAME` includes pending and made decisions with their required premises. It emits as many entries as fit the default 6000-character budget and marks omissions; mandatory headers and errors can exceed the budget. `--all` removes the budget restriction, not the area or lifecycle filters. Use `show ID [--json]` for full node detail, `list [--retracted] [--needs-review] [--json]`, `search QUERY [--all] [--field F] [--type T] [--area A] [--exact|--any] [--json]` (active-view only by default; tombstones hidden unless `--all`), `why ID` for evidence, and `impact ID` for affected downstream work. Counts are navigation aids, not evidence weights; `est_tokens` is an estimate.
+## Reading records
 
-`check` supports `--json` (stable machine-readable issue codes, `node_ids`, `edge_key`, `suggested_action`), `--since-tx N` (delta diagnostics for nodes touched after transaction `N`), `--baseline FILE` (suppress issues already recorded in a prior `check --json` output), and `--strict` (exit 1 on any remaining warning). Exit codes: `0` OK, `1` check errors / strict warnings, `2` user/validation/I/O error, `3` internal error, `130` interrupted.
+| Command | Purpose |
+| --- | --- |
+| `map` | Project overview (default 4,000 chars) |
+| `view` | Current research frontier (default 6,000 chars; optional `--area`) |
+| `focus ID` | Local expansion (default `--hops 2`, 8,000 chars) |
+| `show ID --json` | Full record with incoming and outgoing edges |
+| `list --needs-review --json` | Active review candidates (also `--retracted`, `--superseded`, `--type`, `--area`) |
+| `search QUERY --json` | Search indexed node fields and edge `why` (`--field`, `--type`, `--area`, `--exact`, `--any`) |
+| `why ID` | Evidence tree and immediate required premises |
+| `impact ID` | Selected downstream dependencies (follows `requires`, `supports`, `refutes`, `informs`, `motivates`, `resolved.by`) |
+
+For `map`, `view`, and `focus`, `--all` removes the display budget (not area or
+lifecycle filters). Mandatory headers and errors can exceed `--max-chars`.
+`est_tokens` is an estimate (CJK = 1/codepoint, else ~4 chars/token).
+
+`search` excludes superseded, retracted (`refuted + closed`), and retired
+records by default; pass `--all` to include history. Search does not index
+every field (for example decision `continue_if`/`pivot_if`/`stop_if`); inspect
+those via `show` or `list`.
+
+## Larger graphs
+
+- `fold ID --note "..."` collapses a claim branch (exclusive upstream closure
+  by default, or explicit `--members`; refuses 0-member folds and decision
+  members).
+- `fold ID --unfold --note "..."` restores visibility.
+- `consolidate C-001 C-002` previews a claim consolidation without writing
+  (there is no `--dry-run` flag; omit `--apply` to preview).
+- Applying a consolidation requires `--apply`, `--title`, `--statement`, and
+  `--note` (or `--note-file`).
+
+Inspect internal edges, scope differences, merged objections/resolutions,
+`why`-length overflows, and potential `requires` cycles before applying. Use
+`--carry-scope` to preserve differing source scopes on migrated edges, or
+`--confirm-scope-merge` only after reviewing the scientific implications.
+
+## Validation
+
+| Flag | Effect |
+| --- | --- |
+| `--json` | Structured diagnostic output (`summary`, `errors`, `warnings`, issue codes) |
+| `--strict` | Exit 1 if any warning remains (not only errors) |
+| `--since-tx N` | Filter node-scoped diagnostics to nodes touched after tx `N` (global errors always kept) |
+| `--baseline FILE` | Suppress diagnostics matching fingerprints from a prior `check --json` output |
+| `--artifacts` | Verify tracked local artifact SHA-256 digests and check missing local paths |
+| `--deep` | Replay journal, compare snapshot, and verify artifacts |
+
+Inspect an unfiltered `crdm check` when assessing overall project integrity.
+`--since-tx` filters by touched nodes rather than computing a full diagnostic
+diff.
+
+## Artifacts, rendering, and export
+
+Prefer project-relative report paths (with optional `#anchor`) or HTTP(S) URLs.
+
+Format v2 stores capture `sha256`, `size`, and `mtime_ns` for existing local
+files inside the project root (`crdm upgrade` migrates legacy v1 stores). Use
+`supersede` to accept revised report bytes when a hash baseline exists.
+
+`crdm render` writes an offline interactive HTML graph (`.credarium/graph.html`
+by default; pass `--cdn` only when online rendering is intended).
+
+`crdm export rocrate --license TEXT` writes RO-Crate 1.2 metadata. Targeting
+the project root writes `ro-crate-metadata.json` in place; targeting a separate
+`--out DIR` builds a standalone package containing the reconstructed graph
+snapshot, committed journal, and available project-local evidence files (note
+disk usage if linked artifacts are large). Missing files, remote URLs, and
+unavailable historical file contents are not archived by the export.
+
+See [Recovery](recovery.md) for storage diagnostics and repairs.

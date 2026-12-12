@@ -743,3 +743,20 @@ def _fmt_bytes(n):
     if n < 1024 * 1024:
         return "%.1f KB" % (n / 1024.0)
     return "%.2f MB" % (n / (1024.0 * 1024.0))
+
+
+def _resolve_note(args):
+    """Resolve --note or --note-file into a single note string or None."""
+    note = getattr(args, "note", None)
+    note_file = getattr(args, "note_file", None)
+    if note is not None and note_file is not None:
+        die("specify at most one of --note or --note-file")
+    if note_file is not None:
+        try:
+            with open(note_file, encoding="utf-8") as f:
+                note = f.read().strip()
+        except (OSError, UnicodeError) as ex:
+            die("cannot read --note-file %s: %s" % (note_file, ex))
+        if not note:
+            die("--note-file %s is empty" % note_file)
+    return note

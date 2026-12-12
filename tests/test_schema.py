@@ -256,6 +256,181 @@ class TestSchema(CrdmCase):
                           "--note", "bad self loop"], expect=2)
         self.assertIn("self-edge", err)
 
+    def test_write_requires_nonempty_title_and_options_but_legacy_readable(self):
+        import json, os
+        import credarium as crdm
+
+        # Missing or whitespace-only title rejected on add
+        _, err = self.crdm(["add", "claim", "--statement", "s"], expect=2)
+        self.assertIn("title", err)
+        _, err = self.crdm(["add", "claim", "--title", "   ",
+                            "--statement", "s"], expect=2)
+        self.assertIn("title", err)
+        _, err = self.crdm(["add", "evidence", "--kind", "experiment",
+                            "--result", "r"], expect=2)
+        self.assertIn("title", err)
+
+        # Missing --option rejected on add decision
+        _, err = self.crdm(["add", "decision", "--title", "d",
+                            "--question", "q?"], expect=2)
+        self.assertIn("option", err)
+
+        # Batch JSON enforces the same non-empty title / >=1 option rules
+        p = os.path.join(self.dir, "b.json")
+        for bad_node in (
+            {"type": "claim", "statement": "s"},
+            {"type": "claim", "title": " ", "statement": "s"},
+            {"type": "decision", "title": "d", "question": "q?", "options": []},
+        ):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"nodes": [bad_node]}, f)
+            self.crdm(["add", "--json-file", p], expect=2)
+
+        # set / supersede reject clearing title or decision options
+        c = self.add_claim(title="Keep", statement="s")
+        self.crdm(["set", c, "title="], expect=2)
+        self.crdm(["supersede", c, "title=", "--note", "bad"], expect=2)
+        d = self.add_decision(title="Dec", question="q?", options=["a", "b"])
+        self.crdm(["supersede", d, "options=", "--note", "bad"], expect=2)
+
+        # consolidate --apply requires non-empty --title
+        c2 = self.add_claim(title="Keep2", statement="s2")
+        _, err = self.crdm(["consolidate", c, c2, "--statement", "merged",
+                            "--apply", "--note", "m"], expect=2)
+        self.assertIn("--title", err)
+
+        # Legacy nodes with empty title / empty options remain readable by
+        # node_schema_errors() so historical stores do not break check/rebuild.
+        legacy_claim = {
+            "kind": "node", "id": "C-900", "type": "claim", "title": "",
+            "area": None, "tags": [], "statement": "legacy", "scope": None,
+            "verdict": "untested", "inquiry": "active", "inquiry_note": None,
+            "assumed": False, "confidence": None,
+            "created": "2026-01-01T00:00:00+00:00",
+            "updated": "2026-01-01T00:00:00+00:00", "superseded_by": None,
+        }
+        legacy_dec = {
+            "kind": "node", "id": "D-900", "type": "decision", "title": "",
+            "area": None, "tags": [], "question": "legacy?", "options": [],
+            "chosen": None, "rationale": None, "continue_if": None,
+            "pivot_if": None, "stop_if": None, "status": "pending",
+            "created": "2026-01-01T00:00:00+00:00",
+            "updated": "2026-01-01T00:00:00+00:00", "superseded_by": None,
+        }
+        self.assertEqual([], crdm.schema.node_schema_errors(legacy_claim))
+        self.assertEqual([], crdm.schema.node_schema_errors(legacy_dec))
+
+    def test_add_decision_chosen_marks_made_and_rejects_pending_chosen(self):
+        import json, os
+
+        # add decision with --chosen + --rationale -> status=made
+        out, err = self.crdm([
+            "add", "decision", "--title", "Route", "--question", "A or B?",
+            "--option", "A", "--option", "B", "--chosen", "A",
+            "--rationale", "A won pilot",
+        ])
+        d1 = out.split()[0]
+        self.assertEqual("", err)
+        n1 = self.store().nodes[d1]
+        self.assertEqual("made", n1["status"])
+        self.assertEqual("A", n1["chosen"])
+        self.assertEqual("A won pilot", n1["rationale"])
+
+        # --chosen + --note falls back to note as rationale
+        out2, err2 = self.crdm([
+            "add", "decision", "--title", "Route2", "--question", "X or Y?",
+            "--option", "X", "--option", "Y", "--chosen", "Y",
+            "--note", "Picked Y from audit",
+        ])
+        d2 = out2.split()[0]
+        self.assertIn("using --note as decision rationale", err2)
+        self.assertEqual("made", self.store().nodes[d2]["status"])
+        self.assertEqual("Picked Y from audit", self.store().nodes[d2]["rationale"])
+
+        # --chosen without rationale or note warns on stderr
+        out3, err3 = self.crdm([
+            "add", "decision", "--title", "Route3", "--question", "M or N?",
+            "--option", "M", "--chosen", "M",
+        ])
+        d3 = out3.split()[0]
+        self.assertIn("without --rationale", err3)
+        self.assertEqual("made", self.store().nodes[d3]["status"])
+
+        # --chosen not in --option rejected
+        self.crdm([
+            "add", "decision", "--title", "Bad", "--question", "A?",
+            "--option", "A", "--chosen", "Z",
+        ], expect=2)
+
+        # Batch JSON: chosen without status -> made; chosen with status=pending -> error
+        p = os.path.join(self.dir, "dec.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"nodes": [{
+                "ref": "$d", "type": "decision", "title": "BatchMade",
+                "question": "Go?", "options": ["go", "stop"], "chosen": "go",
+                "rationale": "already decided",
+            }]}, f)
+        self.crdm(["add", "--json-file", p], expect=0)
+        made_nodes = [n for n in self.store().nodes.values()
+                      if n["title"] == "BatchMade"]
+        self.assertEqual(1, len(made_nodes))
+        self.assertEqual("made", made_nodes[0]["status"])
+
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"nodes": [{
+                "type": "decision", "title": "BadPending",
+                "question": "Go?", "options": ["go", "stop"],
+                "chosen": "go", "status": "pending",
+            }]}, f)
+        _, err_bad = self.crdm(["add", "--json-file", p], expect=2)
+        self.assertIn("pending", err_bad)
+
+    def test_consolidate_and_upgrade_accept_note_file(self):
+        import json, os, tempfile
+        import credarium as crdm
+        from _util import run
+
+        c1 = self.add_claim(title="C1", statement="s1", scope="same")
+        c2 = self.add_claim(title="C2", statement="s2", scope="same")
+        nf = os.path.join(self.dir, "note.txt")
+        with open(nf, "w", encoding="utf-8") as f:
+            f.write("Consolidation note from UTF-8 file\n")
+        self.crdm([
+            "consolidate", c1, c2, "--title", "Merged",
+            "--statement", "combined", "--scope", "same",
+            "--apply", "--note-file", nf,
+        ], expect=0)
+        # Verify note landed in journal
+        s = self.store()
+        self.assertEqual("Consolidation note from UTF-8 file",
+                         s.journal[-1]["note"])
+
+        # Downgrade meta version to 1 in a fresh store to test `upgrade --note-file`
+        with tempfile.TemporaryDirectory() as v1d:
+            code, out, err = run(["init", "--synthetic", "--no-agents-md"], v1d)
+            self.assertEqual(0, code, out + err)
+            gp = os.path.join(v1d, ".credarium", "graph.jsonl")
+            jp = os.path.join(v1d, ".credarium", "journal.jsonl")
+            with open(gp, encoding="utf-8") as f:
+                grec = json.loads(f.read().strip())
+            grec["version"] = 1
+            with open(gp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(grec) + "\n")
+            with open(jp, encoding="utf-8") as f:
+                jrec = json.loads(f.read().strip())
+            jrec["ops"][0]["rec"]["version"] = 1
+            with open(jp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(jrec) + "\n")
+            unf = os.path.join(v1d, "up_note.txt")
+            with open(unf, "w", encoding="utf-8") as f:
+                f.write("Upgrade via note-file\n")
+            code, out, err = run(["upgrade", "--note-file", unf], v1d)
+            self.assertEqual(0, code, out + err)
+            self.assertIn("upgraded store format 1 -> 2", out)
+            s_v1 = crdm.Store(v1d)
+            s_v1.load(readonly=True)
+            self.assertEqual("Upgrade via note-file", s_v1.journal[-1]["note"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,7 @@ def build_parser():
     s = sub.add_parser("upgrade",
                        help="upgrade a format v1 store to format v2")
     s.add_argument("--note")
+    s.add_argument("--note-file", dest="note_file")
     s.set_defaults(fn=cmd_upgrade)
 
     add_epilog = (
@@ -106,7 +107,9 @@ def build_parser():
     s.add_argument("--question", help="[decision] decision question (required)")
     s.add_argument("--option", action="append",
                    help="[decision] candidate choice (repeatable; >= 1 required)")
-    s.add_argument("--chosen", help="[decision] chosen option (for already-made decisions)")
+    s.add_argument("--chosen",
+                   help="[decision] chosen option (creates decision as made; "
+                        "must be in --option)")
     s.add_argument("--rationale", help="[decision] decision rationale")
     s.add_argument("--continue-if", dest="continue_if",
                    help="[decision] pre-committed continue trigger")
@@ -129,8 +132,8 @@ def build_parser():
     s.set_defaults(fn=_add_dispatch)
 
     s = sub.add_parser("link", help="add an edge")
-    s.add_argument("src"); s.add_argument("relation",
-                                         choices=list(EDGE_RULES))
+    s.add_argument("src"); s.add_argument(
+        "relation", choices=[r for r in EDGE_RULES if r != "supersedes"])
     s.add_argument("dst")
     s.add_argument("--why"); s.add_argument("--strength",
                                            choices=list(STRENGTHS))
@@ -232,14 +235,15 @@ def build_parser():
 
     s = sub.add_parser("consolidate",
                        help="preview-first consolidation of claims into a "
-                            "milestone claim (dry-run by default)")
+                            "milestone claim (omit --apply to preview; "
+                            "no --dry-run flag)")
     s.add_argument("sources", nargs="+", help="source claim IDs (>= 2)")
     s.add_argument("--title"); s.add_argument("--statement")
     s.add_argument("--scope"); s.add_argument("--area")
     s.add_argument("--tag", action="append")
     s.add_argument("--verdict"); s.add_argument("--confidence")
     s.add_argument("--apply", action="store_true",
-                   help="commit consolidation (omit for dry-run preview)")
+                   help="commit consolidation (omit for preview)")
     s.add_argument("--carry-scope", dest="carry_scope", action="store_true",
                    help="tag migrated edges with each source's original scope")
     s.add_argument("--confirm-scope-merge", dest="confirm_scope_merge",
@@ -247,6 +251,7 @@ def build_parser():
                    help="explicitly acknowledge differing scopes without "
                         "carrying scope tags")
     s.add_argument("--note")
+    s.add_argument("--note-file", dest="note_file")
     s.set_defaults(fn=cmd_consolidate)
 
     s = sub.add_parser("map", help="macro overview: top-level claims, "
@@ -318,7 +323,9 @@ def build_parser():
                    help="emit machine-readable JSON")
     s.set_defaults(fn=cmd_search)
 
-    s = sub.add_parser("check", help="consistency audit (exit 1 on errors)")
+    s = sub.add_parser("check",
+                       help="consistency audit (exit 1 on errors, or warnings "
+                            "with --strict)")
     s.add_argument("--deep", action="store_true",
                    help="also replay journal, diff snapshot, and verify "
                         "artifact sha256 hashes")
@@ -328,7 +335,7 @@ def build_parser():
     s.add_argument("-v", "--verbose", action="store_true",
                    help="list all unbaselined artifact warnings individually")
     s.add_argument("--json", action="store_true",
-                   help="emit machine-readable JSON with stable issue codes")
+                   help="emit structured JSON diagnostics with issue codes")
     s.add_argument("--strict", action="store_true",
                    help="exit 1 if any warning remains (not only errors)")
     s.add_argument("--since-tx", dest="since_tx", type=int, default=None,
@@ -350,10 +357,11 @@ def build_parser():
     s.add_argument("format", choices=["rocrate"],
                    help="export format (rocrate = RO-Crate 1.2 JSON-LD)")
     s.add_argument("--out",
-                   help="in-place .json path, or a separate directory to build "
-                        "a self-contained standalone package (copies .credarium/ "
-                        "and all linked local evidence files; default: project "
-                        "root ro-crate-metadata.json)")
+                   help="in-place .json path (at project root), or a separate "
+                        "directory to build a standalone package (copies graph "
+                        "snapshot, committed journal, and available "
+                        "project-local evidence files; default: project root "
+                        "ro-crate-metadata.json)")
     s.add_argument("--license", default=None,
                    help="SPDX license URI or license notice for RO-Crate root "
                         "Dataset (overrides meta.license)")

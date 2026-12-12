@@ -8,6 +8,7 @@ from .core import (
     ID_REF_RE,
     LIMITS,
     REL_RESOLVABLE,
+    _resolve_note,
     die,
     edge_key,
     est_tokens,
@@ -1283,9 +1284,10 @@ def _plan_consolidation(store, src_ids, target_scope, carry_scope):
 
 def cmd_consolidate(args):
     """Inductive consolidation of multiple claims into a milestone claim.
-    Defaults to `--dry-run` preview showing each edge's source vs target scope,
-    resolution basis provenance, overflow errors, and `requires` cycle checks
-    so scientific boundaries are never silently flattened."""
+    Defaults to a dry-run preview (omit `--apply`) showing each edge's source
+    vs target scope, resolution basis provenance, overflow errors, and
+    `requires` cycle checks so scientific boundaries are never silently
+    flattened."""
     src_ids = []
     for sid in args.sources:
         if sid not in src_ids:
@@ -1398,8 +1400,11 @@ def cmd_consolidate(args):
         return
 
     # --apply path: atomic transaction with scope, overflow, and cycle guards
-    if not args.note:
-        die("consolidate --apply requires --note")
+    note = _resolve_note(args)
+    if not note:
+        die("consolidate --apply requires --note (or --note-file)")
+    if not args.title or not args.title.strip():
+        die("consolidate --apply requires --title")
     if not args.statement:
         die("consolidate --apply requires --statement")
     store = _store()
@@ -1446,7 +1451,7 @@ def cmd_consolidate(args):
         }
         nid = store.alloc_id("claim")
         new_claim["id"] = nid
-        validate_node(new_claim)
+        validate_node(new_claim, require_content=True)
 
         ops = [{"op": "put", "rec": store.meta, "prev": prev_meta},
                {"op": "put", "rec": new_claim, "prev": None}]
@@ -1461,7 +1466,7 @@ def cmd_consolidate(args):
             tmp_nodes[sid] = old2
             ops.append({"op": "put", "rec": old2, "prev": old})
             sup_e = {"kind": "edge", "from": nid, "to": sid,
-                     "relation": "supersedes", "why": args.note,
+                     "relation": "supersedes", "why": note,
                      "strength": None, "resolved": None, "created": now_iso()}
             ops.append({"op": "put", "rec": sup_e, "prev": None})
 
@@ -1502,7 +1507,7 @@ def cmd_consolidate(args):
             migrated_count += 1
 
         tx = store.commit(
-            ops, "consolidate %s" % ",".join(src_ids), args.note)
+            ops, "consolidate %s" % ",".join(src_ids), note)
     print("consolidated %s -> %s (%d migrated edge(s)%s) (tx %d)"
           % (", ".join(src_ids), nid, migrated_count,
              ", scopes carried" if args.carry_scope and diff_n else "", tx))

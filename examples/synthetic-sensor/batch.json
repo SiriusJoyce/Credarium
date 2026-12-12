@@ -13,7 +13,7 @@
      "statement": "Mahalanobis 与 Energy 基线在同一 OOD 划分上评估",
      "verdict": "untested", "area": "gate"},
     {"ref": "$e1", "type": "evidence", "title": "试点 OOD 实验",
-     "ekind": "experiment", "result": "3 seeds 平均 AUC 0.81 (0.79–0.83)",
+     "ekind": "experiment", "result": "3 seeds 平均 AUC 0.86 (0.84–0.88)",
      "link": "reports/pilot-ood.md", "limits": "仅 3 seeds，无基线对照",
      "date": "2026-09-01", "area": "gate"},
     {"ref": "$e2", "type": "evidence", "title": "文献对照 Zhang2025",
