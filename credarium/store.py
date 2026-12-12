@@ -58,6 +58,8 @@ class Store:
         self.tx_order_errors = []      # duplicate / non-monotonic tx errors
         self.snap_tx = 0               # meta.last_tx read from snapshot on disk
         self._in_memory_replayed = 0   # txs replayed in memory by _load()
+        self._lock_depth = 0
+        self._lock_exclusive = False
 
     def _clear_state(self):
         self.meta = {}
@@ -96,9 +98,17 @@ class Store:
     def verify_store(self, allow_corrupt_snapshot=False):
         """Read-only signature and format-version check. Must run before
         locking or writing so foreign .credarium/ directories and newer
-        format versions remain completely untouched."""
+        format versions remain completely untouched. When a lock file already
+        exists (a real initialized store), acquire a non-creating read lock so
+        concurrent Windows atomic snapshot replacements never race."""
         if not os.path.isdir(self.dir):
             die("no %s directory found (run crdm init first)" % DIRNAME)
+        if self._lock_depth == 0 and os.path.exists(self.lock_path):
+            with self.locked(create=False):
+                return self._verify_store_unlocked(allow_corrupt_snapshot)
+        return self._verify_store_unlocked(allow_corrupt_snapshot)
+
+    def _verify_store_unlocked(self, allow_corrupt_snapshot=False):
         has_graph = os.path.exists(self.graph_path)
         has_journal = os.path.exists(self.journal_path)
         if not has_graph and not has_journal:
@@ -110,8 +120,7 @@ class Store:
         snap_error = None
         if has_graph:
             try:
-                with open(self.graph_path, "rb") as f:
-                    raw_g = f.read()
+                raw_g = core._read_bytes_retry(self.graph_path)
                 if raw_g.strip():
                     snap_meta = None
                     for lineno, lb in enumerate(raw_g.split(b"\n"), 1):
@@ -137,8 +146,7 @@ class Store:
         journal_has_content = False
         if has_journal:
             try:
-                with open(self.journal_path, "rb") as f:
-                    raw_j = f.read()
+                raw_j = core._read_bytes_retry(self.journal_path)
             except OSError as ex:
                 die("cannot read %s: %s" % (self.journal_path, ex))
             if raw_j.strip():
@@ -196,8 +204,7 @@ class Store:
         self._journal_good_end = 0
         if not os.path.exists(self.journal_path):
             return
-        with open(self.journal_path, "rb") as f:
-            raw = f.read()
+        raw = core._read_bytes_retry(self.journal_path)
         self._journal_raw = raw
         if not raw:
             return
@@ -302,8 +309,7 @@ class Store:
         self._snap_raw = b""
         if not os.path.exists(self.graph_path):
             return
-        with open(self.graph_path, "rb") as f:
-            raw = f.read()
+        raw = core._read_bytes_retry(self.graph_path)
         self._snap_raw = raw
         # Split strictly on physical LF bytes so valid Unicode line/paragraph
         # separators inside JSON strings (U+2028, U+2029, U+0085) never break
@@ -427,15 +433,30 @@ class Store:
     # so a killed process can never leave a stale lockfile behind.
     @contextmanager
     def locked(self, wait=5.0, create=True):
+        if self._lock_depth > 0 and (not create or self._lock_exclusive):
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+            return
         with core._file_lock(
             self.lock_path,
             wait=wait,
             exclusive=create,
             create=create,
             timeout_msg="another crdm process holds .credarium/lock",
-            poll_interval=0.1,
+            poll_interval=0.05,
         ):
-            yield
+            prev_excl = self._lock_exclusive
+            self._lock_depth += 1
+            if create:
+                self._lock_exclusive = True
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+                self._lock_exclusive = prev_excl
 
     # -- commit --------------------------------------------------------------
     def commit(self, ops, cmd, note=None):

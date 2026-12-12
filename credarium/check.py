@@ -675,8 +675,7 @@ def cmd_rebuild(args):
         store._parse_journal()
         snap_bytes = b""
         if os.path.exists(store.graph_path):
-            with open(store.graph_path, "rb") as f:
-                snap_bytes = f.read()
+            snap_bytes = core._read_bytes_retry(store.graph_path)
         snap_has_data = bool(snap_bytes.strip())
         extracted_snap_tx = _extract_snapshot_meta_tx(snap_bytes)
         try:

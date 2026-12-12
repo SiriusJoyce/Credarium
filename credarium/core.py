@@ -252,6 +252,23 @@ def _os_remove_retry(path, delays=(0.02, 0.05, 0.1, 0.15, 0.2)):
             time.sleep(delays[attempt])
 
 
+def _read_bytes_retry(path, delays=(0.02, 0.05, 0.1, 0.15, 0.2)):
+    """Read `path` as raw bytes with short bounded retries for transient
+    Windows sharing/permission locks (WinError 5 / WinError 32) during
+    concurrent atomic replacement or antivirus scans."""
+    for attempt in range(len(delays) + 1):
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except OSError as ex:
+            winerr = getattr(ex, "winerror", None)
+            transient = (os.name == "nt" and (
+                isinstance(ex, PermissionError) or winerr in (5, 32)))
+            if not transient or attempt >= len(delays):
+                raise
+            time.sleep(delays[attempt])
+
+
 def _numbered_backup(base_path, raw_bytes):
     """Write raw_bytes to base_path (or base_path.2, .3, ...) without
     overwriting earlier backups, flushing and fsyncing before return."""

@@ -506,6 +506,44 @@ class TestHardening(CrdmCase):
         self.assertEqual(n_workers * per_worker, len(s.nodes))
         self.assertEqual(1 + n_workers * per_worker, s.last_tx())
 
+    def test_verify_store_serializes_with_lock_and_retries_transient_win_read(self):
+        self.add_claim(title="T", statement="s")
+        s = crdm.Store(self.dir)
+        # verify_store acquires non-creating lock when .credarium/lock exists
+        with mock.patch.object(crdm.core, "_file_lock",
+                               wraps=crdm.core._file_lock) as spy_lock:
+            s.verify_store()
+        self.assertEqual(1, spy_lock.call_count)
+        self.assertFalse(spy_lock.call_args.kwargs.get("create", True))
+
+        # Inside an already-held lock, verify_store/load is re-entrant (no nested OS lock)
+        with mock.patch.object(crdm.core, "_file_lock",
+                               wraps=crdm.core._file_lock) as spy_lock2:
+            with s.locked():
+                s.load()
+        self.assertEqual(1, spy_lock2.call_count)
+
+        # Transient Windows PermissionError during open() is retried cleanly
+        import builtins
+        orig_open = builtins.open
+        gp = os.path.join(self.dir, ".credarium", "graph.jsonl")
+        norm_gp = os.path.normcase(os.path.abspath(gp))
+        fails = {"left": 2}
+
+        def _flaky_open(path, *a, **kw):
+            if (isinstance(path, str)
+                    and os.path.normcase(os.path.abspath(path)) == norm_gp
+                    and fails["left"] > 0):
+                fails["left"] -= 1
+                raise PermissionError(13, "Permission denied", path)
+            return orig_open(path, *a, **kw)
+
+        with mock.patch("credarium.core.os.name", "nt"), \
+             mock.patch.object(builtins, "open", side_effect=_flaky_open):
+            raw = crdm.core._read_bytes_retry(gp, delays=(0.001, 0.001, 0.001))
+        self.assertEqual(0, fails["left"])
+        self.assertIn(b'"C-001"', raw)
+
 
 if __name__ == "__main__":
     unittest.main()
