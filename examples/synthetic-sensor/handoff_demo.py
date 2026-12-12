@@ -74,7 +74,7 @@ def run_demo(workdir, quiet=False):
 
     step(["link", "E-003", "supports", "C-002", "--strength", "strong"])
     step(["resolve", "E-001", "insufficient", "C-002", "--by", "E-003",
-          "--note", "E-003 补齐 Mahalanobis/Energy 基线对比"])
+          "--note", "E-003 的 5-seed 复测得到平均 AUC 0.89，补充了阈值判断依据"])
     step(["set", "C-002", "verdict=supported",
           "--note", "E-003 AUC 0.89 达标且缺口已消解"])
 

@@ -14,6 +14,7 @@ from .core import (
     FORMAT_NAME,
     FORMAT_VERSION,
     LIMITS,
+    LIMITS_V1,
     META_FIELDS,
     NODE_TYPES,
     REL_RESOLVABLE,
@@ -519,10 +520,18 @@ def cmd_set(args):
                 else:
                     new.pop("artifact", None)
         new["updated"] = now_iso()
-        validate_node(new)
+        legacy_pc = (t == "decision" and old.get("status") == "pending"
+                     and bool(old.get("chosen")))
+        validate_node(new, allow_legacy_pending_chosen=legacy_pc)
         tx = store.commit([{"op": "put", "rec": new, "prev": old}],
                           "set %s" % args.id, note)
     print("%s updated (tx %d)" % (_node_label(new), tx))
+    if legacy_pc:
+        sys.stderr.write(
+            "crdm: note: %s is a legacy pending decision with chosen=%r; "
+            "confirm status via `crdm decide %s ...` or `crdm supersede %s "
+            "chosen= --note \"...\"`\n"
+            % (args.id, old.get("chosen"), args.id, args.id))
 
 
 def cmd_supersede(args):
@@ -567,7 +576,7 @@ def cmd_supersede(args):
             new["status"] = "made"
         new.update({"id": nid, "created": now_iso(), "updated": now_iso(),
                     "superseded_by": None})
-        validate_node(new)
+        validate_node(new, require_content=True)
         unmig, res_edges = _unmigrated_edges_for(store, args.id)
         print("## supersede dry-run: %s -> %s (new %s)\n"
               % (_node_label(old), nid, t))
@@ -645,7 +654,7 @@ def cmd_supersede(args):
         nid = store.alloc_id(t)
         new.update({"id": nid, "created": now_iso(), "updated": now_iso(),
                     "superseded_by": None})
-        validate_node(new)
+        validate_node(new, require_content=True)
         old2 = copy.deepcopy(old)
         old2["superseded_by"] = nid
         old2["updated"] = now_iso()
@@ -790,11 +799,19 @@ def cmd_retract(args):
             else:
                 die("%s is marked assumed=true; pass --unassume to retract an "
                     "assumed claim" % args.id)
+        max_inq = (LIMITS_V1["inquiry_note"]
+                   if store.meta.get("version", FORMAT_VERSION) < 2
+                   else LIMITS["inquiry_note"])
         inq_note = reason
         if rep_id and rep_id not in inq_note:
             suffix = " [replacement: %s]" % rep_id
-            if len(inq_note) + len(suffix) <= LIMITS["inquiry_note"]:
-                inq_note = inq_note + suffix
+            max_reason = max_inq - len(suffix)
+            if len(inq_note) > max_reason:
+                die("--reason with --replacement %s exceeds %d-char "
+                    "inquiry_note limit (reason is %d chars; max %d chars "
+                    "when --replacement is set)"
+                    % (rep_id, max_inq, len(inq_note), max_reason))
+            inq_note = inq_note + suffix
         new["verdict"] = "refuted"
         new["inquiry"] = "closed"
         new["inquiry_note"] = inq_note
@@ -844,22 +861,21 @@ def cmd_decide(args):
         _reject_superseded(store, args.id)
         if old.get("status") != "pending":
             die("%s is not pending" % args.id)
+        if not isinstance(args.chosen, str) or not args.chosen.strip():
+            die("--chosen must be non-empty")
         new = copy.deepcopy(old)
         if args.option:
             for o in args.option:
+                if not isinstance(o, str) or not o.strip():
+                    die("--option values must be non-empty")
                 if o not in new["options"]:
                     new["options"].append(o)
+        used_note_as_rationale = False
         if args.rationale:
             new["rationale"] = args.rationale
         elif not new.get("rationale") and note:
             new["rationale"] = note
-            sys.stderr.write(
-                "crdm: note: --rationale not provided; using --note as "
-                "decision rationale\n")
-        elif not new.get("rationale"):
-            sys.stderr.write(
-                "crdm: warning: %s decided without --rationale "
-                "(use supersede to add rationale)\n" % args.id)
+            used_note_as_rationale = True
         new["chosen"] = args.chosen
         new["status"] = "made"
         new["updated"] = now_iso()
@@ -867,6 +883,14 @@ def cmd_decide(args):
         tx = store.commit([{"op": "put", "rec": new, "prev": old}],
                           "decide %s" % args.id, note)
     print("%s decided: %s (tx %d)" % (_node_label(new), args.chosen, tx))
+    if used_note_as_rationale:
+        sys.stderr.write(
+            "crdm: note: --rationale not provided; using --note as "
+            "decision rationale\n")
+    elif not new.get("rationale"):
+        sys.stderr.write(
+            "crdm: warning: %s decided without --rationale "
+            "(use supersede to add rationale)\n" % args.id)
 
 
 def cmd_retire(args):
@@ -1166,6 +1190,8 @@ def _node_needs_review(store, n):
                     return True
         return False
     if t == "decision" and n.get("status") != "retired":
+        if n.get("status") == "pending" and n.get("chosen"):
+            return True
         if _decision_stale_bases(store, nid):
             return True
         for e in store.outgoing(nid):

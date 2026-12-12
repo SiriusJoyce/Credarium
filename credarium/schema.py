@@ -130,23 +130,30 @@ def _reject_superseded(store, nid, context=None):
             % (prefix, nid, hint, latest))
 
 
-def validate_node(rec, require_content=False):
+def validate_node(rec, require_content=False,
+                  allow_legacy_pending_chosen=False):
     """Strict write-time validation on top of `node_schema_errors`.
-    When `require_content=True` (new records), also enforces non-empty `title`
-    and at least one non-empty option on decisions while leaving
+    When `require_content=True` (new records and revisions), enforces non-empty
+    trimmed `title`, required content fields (`statement`, `result`,
+    `question`), and non-empty decision options while leaving
     `node_schema_errors` tolerant of legacy stores."""
     probs = node_schema_errors(rec)
     if probs:
         die("%s: %s" % (rec.get("id", "?"), "; ".join(probs)))
+    t = rec["type"]
     if require_content:
         title = rec.get("title")
         if not isinstance(title, str) or not title.strip():
             die("%s: missing/empty required field 'title'" % rec.get("id", "?"))
-    t = rec["type"]
+        for f in NODE_REQUIRED[t]:
+            v = rec.get(f)
+            if not isinstance(v, str) or not v.strip():
+                die("%s: missing/empty required field %r"
+                    % (rec.get("id", "?"), f))
     if t == "claim":
         if rec.get("inquiry") in ("paused", "closed") \
-                and not rec.get("inquiry_note"):
-            die("inquiry=%s requires inquiry_note" % rec["inquiry"])
+                and not str(rec.get("inquiry_note") or "").strip():
+            die("inquiry=%s requires non-empty inquiry_note" % rec["inquiry"])
         if rec.get("assumed") and rec.get("verdict") == "refuted":
             die("assumed claim cannot be refuted")
     elif t == "decision":
@@ -156,12 +163,19 @@ def validate_node(rec, require_content=False):
                                 for o in opts)):
             die("%s: decision requires at least one non-empty option"
                 % rec.get("id", "?"))
-        if rec.get("chosen") and rec["chosen"] not in opts:
-            die("chosen must be one of options")
-        if rec.get("status") == "made" and not rec.get("chosen"):
+        chosen = rec.get("chosen")
+        if chosen is not None:
+            if not isinstance(chosen, str) or not chosen.strip():
+                die("chosen must be a non-empty option")
+            if chosen not in opts:
+                die("chosen must be one of options")
+        if rec.get("status") == "made" and not chosen:
             die("status=made requires chosen")
-        if rec.get("status") == "pending" and rec.get("chosen"):
-            die("status=pending cannot set chosen (omit chosen, or use status=made)")
+        if (rec.get("status") == "pending" and chosen
+                and not allow_legacy_pending_chosen):
+            die("status=pending cannot set chosen (omit chosen, or use "
+                "status=made; for a legacy pending decision, pass chosen= "
+                "to keep pending or status=made to confirm it)")
 
 
 def _resolved_by_ids(e):

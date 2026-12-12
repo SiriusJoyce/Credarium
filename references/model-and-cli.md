@@ -1,8 +1,11 @@
 # Credarium model and CLI
 
 Run commands from the research project using `crdm` or `python -m credarium`.
-Use the actual IDs returned by the CLI. `crdm COMMAND --help` lists available
-flags.
+`crdm COMMAND --help` lists available flags.
+
+Examples below are independent unless explicitly marked as a walkthrough.
+Substitute IDs from your current graph and inspect existing edges before
+modifying them.
 
 ## Project initialization
 
@@ -22,7 +25,7 @@ section in `AGENTS.md`.
 
 ## Creating records
 
-Every new record requires a non-empty `--title`.
+Every new record requires a non-empty `--title` and non-empty required content.
 
 | Record | Required flags | Common optional flags |
 | --- | --- | --- |
@@ -55,7 +58,7 @@ Use the returned IDs for subsequent commands.
 `set` and `supersede` accept `key=value` arguments. Quote the entire argument
 when it contains spaces. Use comma-separated lists for `tags` and `options`.
 
-Write commands accept `--note "..."` or `--note-file <utf8-path>` (useful for
+Commands that accept `--note` also accept `--note-file <utf8-path>` (useful for
 multi-word or multi-line notes on Windows PowerShell).
 
 ### Claims
@@ -63,7 +66,7 @@ multi-word or multi-line notes on Windows PowerShell).
 - Verdict — `untested`, `supported`, `contested`, `refuted`.
 - Inquiry — `active`, `paused`, `closed`.
 - Confidence — `low`, `medium`, `high`.
-- `paused` and `closed` require `inquiry_note`.
+- `paused` and `closed` require a non-empty `inquiry_note`.
 - An assumed claim cannot have a `refuted` verdict.
 
 Changing `verdict` or `inquiry` requires a transaction note.
@@ -93,6 +96,16 @@ Decision conditions (`continue_if`, `pivot_if`, `stop_if`) are recorded text;
 evaluate them explicitly. Made decisions remain eligible for `view` until
 superseded or retired (subject to area filters and display budget).
 
+#### Legacy decisions
+
+Earlier builds could store a `chosen` option on a `pending` decision.
+
+Inspect existing pending records with `crdm list --type decision --status pending --json`
+or `crdm list --needs-review --json` (`crdm check --json` reports `PENDING_DECISION_WITH_CHOSEN`).
+Confirm the intended status explicitly: use `decide` only when the decision was
+actually made, or `supersede D-001 chosen= --note "..."` to keep it pending
+without a choice (or `status=made` to confirm it as made).
+
 ## Relations
 
 | Relation | Source | Target | Required arguments |
@@ -113,16 +126,29 @@ crdm link D-001 requires C-001
 crdm link E-001 informs D-001
 ```
 
-An edge is unique by `(from, relation, to)`.
+An edge is unique by `(from, relation, to)`. Only `refutes` and `insufficient`
+edges can be resolved. Resolution records a judgment; it does not automatically
+update a claim verdict.
 
-Only `refutes` and `insufficient` edges can be resolved.
+### Resolving an evidence gap (walkthrough)
+
+Starting from a freshly initialized graph:
 
 ```bash
-crdm resolve E-001 insufficient C-001 --by E-002 --note "Independent replication completed"
-crdm resolve E-001 insufficient C-001 --unresolve --note "Replication result revised"
+crdm add claim --title "Transfer" --statement "A beats B on split S."
+crdm add evidence --title "Pilot" --kind experiment --result "A scored 0.81. B was not tested."
+crdm link E-001 insufficient C-001 --why "Missing B on split S."
+crdm add evidence --title "Comparison" --kind experiment --result "On split S, A scored 0.81 and B scored 0.76."
+crdm link E-002 supports C-001 --strength weak
+crdm resolve E-001 insufficient C-001 --by E-002 --note "Both models evaluated on split S."
+crdm check --strict --deep
 ```
 
-Resolution records a judgment. It does not automatically update a claim verdict.
+To reopen a previously resolved gap if the resolving evidence is later revised:
+
+```bash
+crdm resolve E-001 insufficient C-001 --unresolve --note "Comparison result revised"
+```
 
 ## Revising and retracting records
 
@@ -134,9 +160,10 @@ crdm supersede C-001 "scope=Dataset A only" --dry-run
 crdm supersede C-001 "scope=Dataset A only" --note "Correct scope"
 ```
 
-A revision receives a new ID and inherits previous fields unless overridden.
-Existing edges stay on the old version. Superseded nodes cannot be mutated by
-`set`, `decide`, `retire`, `link`, or `resolve`.
+A revision receives a new ID and inherits previous fields unless overridden
+(new revisions must still satisfy required non-empty fields). Existing edges
+stay on the old version. Superseded nodes cannot be mutated by `set`, `decide`,
+`retire`, `link`, or `resolve`.
 
 Review each unmigrated edge before migrating it.
 
@@ -153,7 +180,7 @@ crdm relink D-001 requires C-001 --as C-002 --note "Reviewed revised premise"
   resolution still applies, and use `resolve --unresolve` if not.
 - Use `unlink` with a note when an edge no longer applies.
 
-Retract a claim explicitly:
+Retract a claim explicitly (using an active, non-superseded claim ID):
 
 ```bash
 crdm impact C-001
@@ -163,7 +190,8 @@ crdm retract C-001 --reason "Claim exceeded the evaluated scope"
 Retraction sets `verdict=refuted`, `inquiry=closed`, and `inquiry_note`, then
 prints downstream impact without auto-cascading. An `assumed` claim also
 requires `--unassume`. `--replacement NEW` records a replacement claim ID in
-`inquiry_note` without migrating dependencies.
+`inquiry_note` without migrating dependencies (refusing to commit if `--reason`
+plus the replacement tag would exceed the `inquiry_note` length limit).
 
 ## Batch input
 
@@ -218,7 +246,10 @@ the assigned IDs directly.
 | `list --needs-review --json` | Active review candidates (also `--retracted`, `--superseded`, `--type`, `--area`) |
 | `search QUERY --json` | Search indexed node fields and edge `why` (`--field`, `--type`, `--area`, `--exact`, `--any`) |
 | `why ID` | Evidence tree and immediate required premises |
-| `impact ID` | Selected downstream dependencies (follows `requires`, `supports`, `refutes`, `informs`, `motivates`, `resolved.by`) |
+| `impact ID` | Trace downstream dependencies through reverse `requires`, forward `supports`, `refutes`, `informs`, and resolution references (`resolved.by`) |
+
+`impact` does not traverse `motivates` or `insufficient` edges directly. Use
+`crdm show ID --json` to inspect all incident edges.
 
 For `map`, `view`, and `focus`, `--all` removes the display budget (not area or
 lifecycle filters). Mandatory headers and errors can exceed `--max-chars`.
@@ -254,7 +285,10 @@ Inspect internal edges, scope differences, merged objections/resolutions,
 | `--since-tx N` | Filter node-scoped diagnostics to nodes touched after tx `N` (global errors always kept) |
 | `--baseline FILE` | Suppress diagnostics matching fingerprints from a prior `check --json` output |
 | `--artifacts` | Verify tracked local artifact SHA-256 digests and check missing local paths |
-| `--deep` | Replay journal, compare snapshot, and verify artifacts |
+| `--deep` | Replay journal, compare snapshot, and verify recorded artifact hashes |
+
+In synthetic projects, `--deep` skips missing local files without recorded hash
+baselines. Pass `--artifacts` to check those paths explicitly.
 
 Inspect an unfiltered `crdm check` when assessing overall project integrity.
 `--since-tx` filters by touched nodes rather than computing a full diagnostic

@@ -1,6 +1,6 @@
 # credarium view  ·  SYNTHETIC DATA
 
-7 nodes (0 superseded hidden) · 7 edges · tx 2 · 2026-09-12
+7 nodes (0 superseded hidden) · 7 edges · tx 2 · 2026-12-12
 claims: contested:1 untested:3
 
 
@@ -11,7 +11,7 @@ claims: contested:1 untested:3
 - `C-002` 重构误差门控有效 [untested]
   - statement: 自编码器重构误差在留出故障族上 OOD AUC > 0.85
   - scope: held-out fault families 划分 `+1 ?1!` · gate
-  - `E-001` insufficient: 未与 Mahalanobis/Energy 基线对比，无法推出相对优势
+  - `E-001` insufficient: 目前只有 3 个随机种子，尚缺更多复测以确认平均 OOD AUC 超过 0.85
 
 ## pending decisions
 - `D-001` 是否投入全基线对比
@@ -38,4 +38,4 @@ claims: contested:1 untested:3
 - tx2 add --json-file
 
 ---
-nav counts (+s −r ?i) are navigation aids, not weights · [chars=1270, est_tokens=461]
+nav counts (+s −r ?i) are navigation aids, not weights · [chars=1275, est_tokens=468]

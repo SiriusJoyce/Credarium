@@ -71,7 +71,7 @@ def build_parser():
         "  claim:    --title --statement [--scope --verdict --assumed --confidence]\n"
         "  evidence: --title --kind {experiment,derivation,literature,observation} "
         "--result [--link --limits --date]\n"
-        "  decision: --title --question --option A --option B "
+        "  decision: --title --question --option A [--option B ...] "
         "[--continue-if --pivot-if --stop-if]\n\n"
         "repeatable flags: --tag and --option may be passed multiple times "
         "(contrast with `set` which uses comma-separated tags=a,b).\n"

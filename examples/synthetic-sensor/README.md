@@ -27,7 +27,7 @@ python examples/synthetic-sensor/handoff_demo.py --dir ./demo-sensor
 1. Seed the graph with `batch.json` (`C-001`..`C-004`, `E-001`..`E-002`, `D-001`).
    Pilot `E-001` reaches `AUC 0.86 (0.84–0.88)` across 3 seeds — weakly supporting
    `C-002` (`OOD AUC > 0.85`), while leaving an unresolved `insufficient` gap
-   because no Mahalanobis/Energy baseline comparison has been run yet.
+   because 3 seeds alone are not enough to confirm mean OOD AUC > 0.85.
 2. Add two new experiments:
    - `E-003`: full baseline OOD run (`AUC 0.89`, `+0.04` over strongest baseline)
      → resolves `E-001 insufficient C-002` and supports `C-002`.

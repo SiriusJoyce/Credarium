@@ -31,16 +31,17 @@ def _parser_flags(subparser):
     return flags
 
 
-def _extract_fenced_block_under_heading(md_text, heading_prefix, lang):
+def _extract_fenced_blocks_under_heading(md_text, heading_prefix, lang):
     lines = md_text.splitlines()
     in_section = False
     in_fence = False
+    blocks = []
     buf = []
     fence_start = "```" + lang
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("#"):
-            if in_section and buf:
+            if in_section:
                 break
             in_section = stripped.startswith(heading_prefix)
             continue
@@ -49,11 +50,20 @@ def _extract_fenced_block_under_heading(md_text, heading_prefix, lang):
         if not in_fence:
             if stripped == fence_start:
                 in_fence = True
+                buf = []
             continue
         if stripped == "```":
-            break
+            in_fence = False
+            blocks.append("\n".join(buf))
+            buf = []
+            continue
         buf.append(line)
-    return "\n".join(buf)
+    return blocks
+
+
+def _extract_fenced_block_under_heading(md_text, heading_prefix, lang):
+    blocks = _extract_fenced_blocks_under_heading(md_text, heading_prefix, lang)
+    return blocks[0] if blocks else ""
 
 
 def _extract_crdm_commands(text):
@@ -105,6 +115,59 @@ class TestDocsContract(unittest.TestCase):
             # Deep check on the resulting graph must also pass cleanly
             code, out, err = run(["check", "--deep", "--strict"], td)
             self.assertEqual(0, code, out + err)
+
+            # Follow-up `### Revising a result` supersede --dry-run runs cleanly on the same graph
+            rev_block = _extract_fenced_block_under_heading(
+                readme, "### Revising a result", "bash")
+            rev_lines = [ln.strip() for ln in rev_block.splitlines()
+                         if ln.strip() and not ln.strip().startswith("#")]
+            self.assertTrue(rev_lines, "expected supersede example under ### Revising a result")
+            for line in rev_lines:
+                tokens = shlex.split(line)
+                self.assertEqual("crdm", tokens[0], line)
+                code, out, err = run(tokens[1:], td)
+                self.assertEqual(0, code, "README supersede failed: %s\n%s%s"
+                                 % (line, out, err))
+                self.assertIn("dry-run", out)
+                self.assertIn("E-001", out)
+                self.assertIn("E-002", out)
+
+    def test_model_and_cli_resolve_walkthrough_runs_clean(self):
+        doc = _read_repo_file("references", "model-and-cli.md")
+        blocks = _extract_fenced_blocks_under_heading(
+            doc, "### Resolving an evidence gap (walkthrough)", "bash")
+        self.assertGreaterEqual(len(blocks), 2, "expected resolve + unresolve blocks")
+        resolve_lines = [ln.strip() for ln in blocks[0].splitlines()
+                         if ln.strip() and not ln.strip().startswith("#")]
+        unresolve_lines = [ln.strip() for ln in blocks[1].splitlines()
+                           if ln.strip() and not ln.strip().startswith("#")]
+        with tempfile.TemporaryDirectory() as td:
+            code, out, err = run(["init", "--no-agents-md"], td)
+            self.assertEqual(0, code, out + err)
+            last_out = ""
+            for line in resolve_lines:
+                tokens = shlex.split(line)
+                self.assertEqual("crdm", tokens[0], line)
+                code, out, err = run(tokens[1:], td)
+                self.assertEqual(0, code, "walkthrough command failed: %s\n%s%s"
+                                 % (line, out, err))
+                last_out = out
+            self.assertTrue(last_out.strip().startswith("ok"), last_out)
+            s = crdm.Store(td)
+            s.load(readonly=True)
+            edge = s.edges[("E-001", "insufficient", "C-001")]
+            self.assertIsInstance(edge.get("resolved"), dict)
+            self.assertEqual("E-002", edge["resolved"].get("by"))
+
+            for line in unresolve_lines:
+                tokens = shlex.split(line)
+                code, out, err = run(tokens[1:], td)
+                self.assertEqual(0, code, "unresolve failed: %s\n%s%s"
+                                 % (line, out, err))
+            s2 = crdm.Store(td)
+            s2.load(readonly=True)
+            self.assertIsNone(
+                s2.edges[("E-001", "insufficient", "C-001")].get("resolved"))
 
     def test_model_and_cli_batch_json_example_runs_clean(self):
         doc = _read_repo_file("references", "model-and-cli.md")
@@ -185,6 +248,12 @@ class TestDocsContract(unittest.TestCase):
         self.assertIn("untrusted", block.lower())
         self.assertIn("read-only", block.lower())
         self.assertIn("crdm link ", block)
+        self.assertIn("`requires`", block)
+        self.assertIn("`informs`", block)
+        skill = _read_repo_file("SKILL.md")
+        self.assertIn("`requires`", skill)
+        self.assertIn("`informs`", skill)
+        self.assertIn("`motivates`", skill)
 
     def test_link_parser_hides_supersedes_and_write_cmds_support_note_file(self):
         subs = _subparsers_map(crdm.build_parser())

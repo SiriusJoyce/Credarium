@@ -431,6 +431,178 @@ class TestSchema(CrdmCase):
             s_v1.load(readonly=True)
             self.assertEqual("Upgrade via note-file", s_v1.journal[-1]["note"])
 
+    def test_whitespace_only_content_and_decide_options_rejected(self):
+        # Whitespace-only required content fields rejected on add / supersede / set
+        self.crdm(["add", "claim", "--title", "D", "--statement", "   "], expect=2)
+        self.crdm(["add", "evidence", "--title", "D", "--kind", "experiment",
+                   "--result", "   "], expect=2)
+        self.crdm(["add", "decision", "--title", "D", "--question", "   ",
+                   "--option", "go"], expect=2)
+        self.crdm(["add", "decision", "--title", "D", "--question", "Q?",
+                   "--option", "   "], expect=2)
+
+        c = self.add_claim(title="C", statement="valid")
+        self.crdm(["set", c, "inquiry=paused", "inquiry_note=   ",
+                   "--note", "p"], expect=2)
+        self.crdm(["supersede", c, "statement=   ", "--note", "bad"], expect=2)
+
+        # decide must reject blank --option and blank --chosen
+        d = self.add_decision(title="D", question="Q?", options=["go"])
+        _, err = self.crdm([
+            "decide", d, "--option", "   ", "--chosen", "   ",
+            "--rationale", "example",
+        ], expect=2)
+        self.assertIn("non-empty", err)
+        _, err2 = self.crdm([
+            "decide", d, "--option", "   ", "--chosen", "go",
+            "--rationale", "example",
+        ], expect=2)
+        self.assertIn("non-empty", err2)
+        self.assertEqual(["go"], self.store().nodes[d]["options"])
+        self.assertEqual("pending", self.store().nodes[d]["status"])
+
+    def test_retract_replacement_refuses_silent_id_drop_on_long_reason(self):
+        import credarium as crdm
+        c1 = self.add_claim(title="Old", statement="old")
+        c2 = self.add_claim(title="New", statement="new")
+
+        # 500-char reason + --replacement must fail rather than silently dropping C-002
+        _, err = self.crdm([
+            "retract", c1, "--reason", "x" * crdm.LIMITS["inquiry_note"],
+            "--replacement", c2,
+        ], expect=2)
+        self.assertIn("exceeds", err)
+        self.assertIn(c2, err)
+        # c1 must remain untouched
+        self.assertEqual("untested", self.store().nodes[c1]["verdict"])
+        self.assertEqual("active", self.store().nodes[c1]["inquiry"])
+
+        # Exact boundary length succeeds and persists replacement ID in inquiry_note
+        suffix = " [replacement: %s]" % c2
+        max_reason = "r" * (crdm.LIMITS["inquiry_note"] - len(suffix))
+        out, _ = self.crdm([
+            "retract", c1, "--reason", max_reason, "--replacement", c2,
+        ], expect=0)
+        self.assertIn(c2, out)
+        n1 = self.store().nodes[c1]
+        self.assertIn(c2, n1["inquiry_note"])
+        self.assertEqual(crdm.LIMITS["inquiry_note"], len(n1["inquiry_note"]))
+
+    def test_legacy_pending_decision_with_chosen_diagnosed_and_recoverable(self):
+        import json, os, shutil, tempfile
+        import credarium as crdm
+        from _util import run
+
+        def make_legacy_store(td):
+            code, out, err = run(["init", "--synthetic", "--no-agents-md"], td)
+            self.assertEqual(0, code, out + err)
+            gp = os.path.join(td, ".credarium", "graph.jsonl")
+            jp = os.path.join(td, ".credarium", "journal.jsonl")
+            ts = crdm.core.now_iso()
+            with open(gp, encoding="utf-8") as f:
+                meta = json.loads(f.read().strip())
+            meta["counters"]["D"] = 1
+            meta["counters"]["C"] = 1
+            meta["last_tx"] = 2
+            legacy_dec = {
+                "kind": "node", "id": "D-001", "type": "decision",
+                "title": "Route", "area": None, "tags": [],
+                "question": "Go or stop?", "options": ["go", "stop"],
+                "chosen": "go", "rationale": "pilot",
+                "continue_if": None, "pivot_if": None, "stop_if": None,
+                "status": "pending",
+                "created": ts, "updated": ts,
+                "superseded_by": None,
+            }
+            legacy_empty_title = {
+                "kind": "node", "id": "C-001", "type": "claim",
+                "title": "", "area": None, "tags": [],
+                "statement": "legacy claim", "scope": None,
+                "verdict": "untested", "inquiry": "active",
+                "inquiry_note": None, "assumed": False, "confidence": None,
+                "created": ts, "updated": ts,
+                "superseded_by": None,
+            }
+            with open(jp, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({
+                    "tx": 2, "at": ts,
+                    "cmd": "add legacy", "note": "pre-v0.2.1 fixture",
+                    "ops": [
+                        {"op": "put", "rec": meta, "prev": None},
+                        {"op": "put", "rec": legacy_dec, "prev": None},
+                        {"op": "put", "rec": legacy_empty_title, "prev": None},
+                    ],
+                }) + "\n")
+            with open(gp, "w", encoding="utf-8", newline="\n") as f:
+                for rec in (meta, legacy_empty_title, legacy_dec):
+                    f.write(json.dumps(rec) + "\n")
+
+        with tempfile.TemporaryDirectory() as root:
+            base = os.path.join(root, "base")
+            os.makedirs(base)
+            make_legacy_store(base)
+
+            # 1. check --deep warns (0), check --deep --strict fails (1), check --json flags code
+            code, out, err = run(["check", "--deep", "--json"], base)
+            self.assertEqual(0, code, out + err)
+            payload = json.loads(out)
+            codes = [w["code"] for w in payload["warnings"]]
+            self.assertIn("PENDING_DECISION_WITH_CHOSEN", codes)
+
+            code, out, err = run(["check", "--deep", "--strict"], base)
+            self.assertEqual(1, code, out + err)
+
+            # 2. list --needs-review surfaces D-001
+            code, out, err = run(["list", "--needs-review", "--json"], base)
+            self.assertEqual(0, code, out + err)
+            review_ids = [n["id"] for n in json.loads(out)]
+            self.assertIn("D-001", review_ids)
+
+            # 3. Metadata update (`set`) succeeds without auto-changing status
+            code, out, err = run(["set", "D-001", "area=test"], base)
+            self.assertEqual(0, code, out + err)
+            self.assertIn("legacy pending decision", err)
+            code, out, _ = run(["show", "D-001", "--json"], base)
+            d_after_set = json.loads(out)["node"]
+            self.assertEqual("test", d_after_set["area"])
+            self.assertEqual("pending", d_after_set["status"])
+            self.assertEqual("go", d_after_set["chosen"])
+
+            # 4. supersede refuses to propagate invalid pending+chosen or empty title into a new revision
+            code, out, err = run(["supersede", "D-001", "title=Updated", "--dry-run"], base)
+            self.assertEqual(2, code, out + err)
+            self.assertIn("chosen=", err)
+            code, out, err = run(["supersede", "C-001", "statement=v2", "--dry-run"], base)
+            self.assertEqual(2, code, out + err)
+            self.assertIn("title", err)
+            code, out, err = run(["supersede", "C-001", "title=Fixed", "statement=v2", "--dry-run"], base)
+            self.assertEqual(0, code, out + err)
+
+            # 5. Recovery path A: supersede chosen= keeps pending without choice -> clean strict check
+            p_a = os.path.join(root, "path_a")
+            shutil.copytree(base, p_a)
+            code, out, err = run(["supersede", "D-001", "chosen=", "--note", "still pending"], p_a)
+            self.assertEqual(0, code, out + err)
+            code, out, err = run(["check", "--deep", "--strict"], p_a)
+            self.assertEqual(0, code, out + err)
+
+            # 6. Recovery path B: decide confirms made -> clean strict check
+            p_b = os.path.join(root, "path_b")
+            shutil.copytree(base, p_b)
+            code, out, err = run(["decide", "D-001", "--chosen", "go",
+                                  "--rationale", "confirmed"], p_b)
+            self.assertEqual(0, code, out + err)
+            code, out, err = run(["check", "--deep", "--strict"], p_b)
+            self.assertEqual(0, code, out + err)
+
+            # 7. Recovery path C: retire archives legacy decision cleanly
+            p_c = os.path.join(root, "path_c")
+            shutil.copytree(base, p_c)
+            code, out, err = run(["retire", "D-001", "--note", "dropped"], p_c)
+            self.assertEqual(0, code, out + err)
+            code, out, err = run(["check", "--deep", "--strict"], p_c)
+            self.assertEqual(0, code, out + err)
+
 
 if __name__ == "__main__":
     unittest.main()

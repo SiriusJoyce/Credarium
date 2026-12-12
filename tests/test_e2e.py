@@ -42,7 +42,7 @@ class TestE2E(CrdmCase):
         self.assertIn("supports", rels)
         # insufficient reason must be visible in the default view
         out, _ = self.crdm(["view"])
-        self.assertIn("无法推出", out)
+        self.assertIn("尚缺更多复测", out)
 
     def test_impact_on_example(self):
         self.crdm(["add", "--json-file", os.path.join(EX, "batch.json")])

@@ -32,7 +32,7 @@
   "edges": [
     {"from": "$e1", "relation": "supports", "to": "$c1", "strength": "weak"},
     {"from": "$e1", "relation": "insufficient", "to": "$c1",
-     "why": "未与 Mahalanobis/Energy 基线对比，无法推出相对优势"},
+     "why": "目前只有 3 个随机种子，尚缺更多复测以确认平均 OOD AUC 超过 0.85"},
     {"from": "$e2", "relation": "refutes", "to": "$c2", "strength": "moderate",
      "why": "可比设置下文献观测到更大下降（0.05 > 0.03 阈值）"},
     {"from": "$c1", "relation": "requires", "to": "$c3"},
