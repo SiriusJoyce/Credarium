@@ -134,6 +134,25 @@ class TestRender(CrdmCase):
         self.assertIn('"folds": {"%s":' % c_root, html)
         self.assertIn('"%s"' % e_sub, html)
 
+    def test_render_offline_embeds_third_party_license_notices(self):
+        self.add_claim(statement="s", title="t")
+        self.crdm(["render"])
+        p = os.path.join(self.dir, ".credarium", "graph.html")
+        with open(p, encoding="utf-8") as f:
+            html = f.read()
+        for expected in (
+            "vis-network",
+            "core-js",
+            "Denis Pushkarev",
+            "Hammer.JS",
+            "NAVER Corp.",
+            "Permission is hereby granted, free of charge",
+        ):
+            self.assertIn(expected, html)
+        # License comment must not introduce external script/stylesheet loads
+        self.assertIsNone(re.search(
+            r'<script[^>]+src="https?://|<link[^>]+href="https?://', html))
+
 
 if __name__ == "__main__":
     unittest.main()

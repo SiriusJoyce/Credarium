@@ -136,7 +136,10 @@ def validate_node(rec, require_content=False,
     When `require_content=True` (new records and revisions), enforces non-empty
     trimmed `title`, required content fields (`statement`, `result`,
     `question`), and non-empty decision options while leaving
-    `node_schema_errors` tolerant of legacy stores."""
+    `node_schema_errors` tolerant of legacy stores.
+    `allow_legacy_pending_chosen=True` permits in-place metadata updates (`set`)
+    or archiving (`retire`) on legacy decisions carrying a pre-existing
+    `chosen` value (including `""`) without auto-mutating content fields."""
     probs = node_schema_errors(rec)
     if probs:
         die("%s: %s" % (rec.get("id", "?"), "; ".join(probs)))
@@ -164,14 +167,15 @@ def validate_node(rec, require_content=False,
             die("%s: decision requires at least one non-empty option"
                 % rec.get("id", "?"))
         chosen = rec.get("chosen")
-        if chosen is not None:
+        if chosen is not None and not allow_legacy_pending_chosen:
             if not isinstance(chosen, str) or not chosen.strip():
                 die("chosen must be a non-empty option")
             if chosen not in opts:
                 die("chosen must be one of options")
-        if rec.get("status") == "made" and not chosen:
+        if rec.get("status") == "made" and (
+                not isinstance(chosen, str) or not chosen.strip()):
             die("status=made requires chosen")
-        if (rec.get("status") == "pending" and chosen
+        if (rec.get("status") == "pending" and chosen is not None
                 and not allow_legacy_pending_chosen):
             die("status=pending cannot set chosen (omit chosen, or use "
                 "status=made; for a legacy pending decision, pass chosen= "
@@ -282,6 +286,15 @@ def validate_edge(nodes, e, existing=None, check_resolved_by_live=True):
     if probs:
         die("; ".join(probs))
     rel, src, dst = e["relation"], e["from"], e["to"]
+    if rel in REL_NEED_WHY and not str(e.get("why") or "").strip():
+        die("%s edge requires non-empty why" % rel)
+    r = e.get("resolved")
+    if isinstance(r, dict):
+        if not str(r.get("note") or "").strip():
+            die("resolved note must be non-empty")
+        for item in r.get("resolutions") or []:
+            if isinstance(item, dict) and not str(item.get("note") or "").strip():
+                die("resolved.resolutions entries must have a non-empty note")
     for nid in (src, dst):
         if nid not in nodes:
             die("edge endpoint %s does not exist" % nid)
@@ -485,7 +498,7 @@ def node_from_spec(store, ntype, spec, allow_kind_alias=False):
             "continue_if": spec.get("continue_if"),
             "pivot_if": spec.get("pivot_if"),
             "stop_if": spec.get("stop_if"),
-            "status": spec.get("status") or ("made" if spec.get("chosen") else "pending"),
+            "status": spec.get("status") or ("made" if spec.get("chosen") is not None else "pending"),
         })
         if spec.get("retire_note") is not None:
             rec["retire_note"] = spec.get("retire_note")

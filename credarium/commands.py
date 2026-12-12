@@ -13,6 +13,7 @@ from .core import (
     DIRNAME,
     FORMAT_NAME,
     FORMAT_VERSION,
+    ID_REF_RE,
     LIMITS,
     LIMITS_V1,
     META_FIELDS,
@@ -197,7 +198,7 @@ def cmd_add(args):
                 "limits": args.limits, "link": args.link, "date": args.date,
             }
         elif ntype == "decision":
-            status = "made" if args.chosen else "pending"
+            status = "made" if args.chosen is not None else "pending"
             rationale = args.rationale
             used_note_as_rationale = False
             if status == "made" and not rationale and note:
@@ -521,7 +522,7 @@ def cmd_set(args):
                     new.pop("artifact", None)
         new["updated"] = now_iso()
         legacy_pc = (t == "decision" and old.get("status") == "pending"
-                     and bool(old.get("chosen")))
+                     and old.get("chosen") is not None)
         validate_node(new, allow_legacy_pending_chosen=legacy_pc)
         tx = store.commit([{"op": "put", "rec": new, "prev": old}],
                           "set %s" % args.id, note)
@@ -803,7 +804,7 @@ def cmd_retract(args):
                    if store.meta.get("version", FORMAT_VERSION) < 2
                    else LIMITS["inquiry_note"])
         inq_note = reason
-        if rep_id and rep_id not in inq_note:
+        if rep_id and rep_id not in ID_REF_RE.findall(inq_note):
             suffix = " [replacement: %s]" % rep_id
             max_reason = max_inq - len(suffix)
             if len(inq_note) > max_reason:
@@ -912,7 +913,13 @@ def cmd_retire(args):
         new["status"] = "retired"
         new["retire_note"] = note
         new["updated"] = now_iso()
-        validate_node(new)
+        legacy_chosen = (
+            old.get("chosen") is not None
+            and (old.get("status") == "pending"
+                 or not isinstance(old.get("chosen"), str)
+                 or not old.get("chosen").strip())
+        )
+        validate_node(new, allow_legacy_pending_chosen=legacy_chosen)
         tx = store.commit([{"op": "put", "rec": new, "prev": old}],
                           "retire %s" % args.id, note)
     print("%s retired (tx %d)" % (_node_label(new), tx))
@@ -1190,7 +1197,7 @@ def _node_needs_review(store, n):
                     return True
         return False
     if t == "decision" and n.get("status") != "retired":
-        if n.get("status") == "pending" and n.get("chosen"):
+        if n.get("status") == "pending" and n.get("chosen") is not None:
             return True
         if _decision_stale_bases(store, nid):
             return True

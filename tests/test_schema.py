@@ -603,6 +603,131 @@ class TestSchema(CrdmCase):
             code, out, err = run(["check", "--deep", "--strict"], p_c)
             self.assertEqual(0, code, out + err)
 
+    def test_retract_replacement_exact_id_match_avoids_prefix_collision(self):
+        c1 = self.add_claim(title="Old", statement="old")
+        c2 = self.add_claim(title="Rep", statement="replacement")
+        # "C-002" is a prefix of "C-0020", but NOT an exact ID token match
+        out, _ = self.crdm([
+            "retract", c1, "--reason", "See %s0 for context" % c2,
+            "--replacement", c2,
+        ], expect=0)
+        self.assertIn(c2, out)
+        note_saved = self.store().nodes[c1]["inquiry_note"]
+        self.assertIn("[replacement: %s]" % c2, note_saved)
+
+    def test_legacy_empty_string_chosen_diagnosed_and_recoverable(self):
+        import json, os, shutil, tempfile
+        import credarium as crdm
+        from _util import run
+
+        # New writes must reject empty-string --chosen on CLI and batch JSON
+        self.crdm([
+            "add", "decision", "--title", "T", "--question", "Q?",
+            "--option", "go", "--chosen", "",
+        ], expect=2)
+        bp = os.path.join(self.dir, "empty_chosen.json")
+        with open(bp, "w", encoding="utf-8") as f:
+            json.dump({"nodes": [{
+                "type": "decision", "title": "T", "question": "Q?",
+                "options": ["go"], "chosen": "",
+            }]}, f)
+        self.crdm(["add", "--json-file", bp], expect=2)
+
+        # Legacy store containing pending + chosen="" (as produced by earlier builds)
+        with tempfile.TemporaryDirectory() as root:
+            base = os.path.join(root, "base")
+            os.makedirs(base)
+            code, out, err = run(["init", "--synthetic", "--no-agents-md"], base)
+            self.assertEqual(0, code, out + err)
+            gp = os.path.join(base, ".credarium", "graph.jsonl")
+            jp = os.path.join(base, ".credarium", "journal.jsonl")
+            ts = crdm.core.now_iso()
+            with open(gp, encoding="utf-8") as f:
+                meta = json.loads(f.read().strip())
+            meta["counters"]["D"] = 1
+            meta["last_tx"] = 2
+            dec = {
+                "kind": "node", "id": "D-001", "type": "decision",
+                "title": "Title", "area": None, "tags": [],
+                "question": "Q?", "options": ["go"], "chosen": "",
+                "rationale": None, "continue_if": None, "pivot_if": None,
+                "stop_if": None, "status": "pending",
+                "created": ts, "updated": ts, "superseded_by": None,
+            }
+            with open(jp, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({
+                    "tx": 2, "at": ts, "cmd": "add decision", "note": None,
+                    "ops": [{"op": "put", "rec": meta, "prev": None},
+                            {"op": "put", "rec": dec, "prev": None}],
+                }) + "\n")
+            with open(gp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(meta) + "\n")
+                f.write(json.dumps(dec) + "\n")
+
+            code, out, err = run(["check", "--deep", "--json"], base)
+            self.assertEqual(0, code, out + err)
+            codes = [w["code"] for w in json.loads(out)["warnings"]]
+            self.assertIn("PENDING_DECISION_WITH_CHOSEN", codes)
+            code, _, _ = run(["check", "--deep", "--strict"], base)
+            self.assertEqual(1, code)
+            code, out, _ = run(["list", "--needs-review", "--json"], base)
+            self.assertIn("D-001", [n["id"] for n in json.loads(out)])
+
+            # set and retire both work without crashing on legacy chosen=""
+            p_set = os.path.join(root, "p_set")
+            shutil.copytree(base, p_set)
+            code, out, err = run(["set", "D-001", "area=test"], p_set)
+            self.assertEqual(0, code, out + err)
+
+            p_ret = os.path.join(root, "p_ret")
+            shutil.copytree(base, p_ret)
+            code, out, err = run(["retire", "D-001", "--note", "archived"], p_ret)
+            self.assertEqual(0, code, out + err)
+            code, out, err = run(["check", "--deep", "--strict"], p_ret)
+            self.assertEqual(0, code, out + err)
+
+            p_sup = os.path.join(root, "p_sup")
+            shutil.copytree(base, p_sup)
+            code, out, err = run(
+                ["supersede", "D-001", "chosen=", "--note", "Remove empty choice"],
+                p_sup)
+            self.assertEqual(0, code, out + err)
+            code, out, err = run(["check", "--deep", "--strict"], p_sup)
+            self.assertEqual(0, code, out + err)
+
+    def test_whitespace_why_and_notes_rejected(self):
+        import json, os
+        c = self.add_claim(title="C", statement="s")
+        e = self.add_evidence(title="E", result="r")
+        d = self.add_decision(title="D", question="q?", options=["go"])
+
+        # Whitespace-only why rejected on insufficient & refutes
+        self.crdm(["link", e, "insufficient", c, "--why", "   "], expect=2)
+        self.crdm(["link", e, "refutes", c, "--strength", "strong",
+                   "--why", "   "], expect=2)
+        # Valid edge, then whitespace-only notes rejected across write commands
+        self.crdm(["link", e, "insufficient", c, "--why", "real gap"], expect=0)
+        self.crdm(["resolve", e, "insufficient", c, "--note", "   "], expect=2)
+        self.crdm(["unlink", e, "insufficient", c, "--note", "   "], expect=2)
+        self.crdm(["set", c, "verdict=supported", "--note", "   "], expect=2)
+        self.crdm(["supersede", c, "statement=v2", "--note", "   "], expect=2)
+        self.crdm(["retire", d, "--note", "   "], expect=2)
+        self.crdm(["fold", c, "--note", "   "], expect=2)
+
+        # Batch JSON rejects whitespace-only why and whitespace-only resolved.note
+        bp = os.path.join(self.dir, "ws_edge.json")
+        with open(bp, "w", encoding="utf-8") as f:
+            json.dump({"nodes": [], "edges": [
+                {"from": e, "relation": "refutes", "to": c,
+                 "strength": "weak", "why": "   "}]}, f)
+        self.crdm(["add", "--json-file", bp], expect=2)
+        with open(bp, "w", encoding="utf-8") as f:
+            json.dump({"nodes": [], "edges": [
+                {"from": e, "relation": "refutes", "to": c,
+                 "strength": "weak", "why": "valid",
+                 "resolved": {"note": "   ", "by": None, "at": "2026-01-01"}}]}, f)
+        self.crdm(["add", "--json-file", bp], expect=2)
+
 
 if __name__ == "__main__":
     unittest.main()

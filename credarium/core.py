@@ -746,7 +746,7 @@ def _fmt_bytes(n):
 
 
 def _resolve_note(args):
-    """Resolve --note or --note-file into a single note string or None."""
+    """Resolve --note or --note-file into a trimmed non-empty note or None."""
     note = getattr(args, "note", None)
     note_file = getattr(args, "note_file", None)
     if note is not None and note_file is not None:
@@ -759,4 +759,8 @@ def _resolve_note(args):
             die("cannot read --note-file %s: %s" % (note_file, ex))
         if not note:
             die("--note-file %s is empty" % note_file)
+    elif note is not None:
+        note = note.strip()
+        if not note:
+            die("--note must be non-empty")
     return note

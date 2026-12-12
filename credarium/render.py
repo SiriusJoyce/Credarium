@@ -106,6 +106,60 @@ def _write_agent_block(root):
     return action
 
 
+_FALLBACK_THIRD_PARTY_NOTICE = """Third-Party Licenses (bundled vendor/vis-network.min.js)
+
+- vis-network v9.1.9 (including vis-data, vis-util):
+  Copyright (c) 2011-2017 Almende B.V.; Copyright (c) 2017-2019 visjs contributors (MIT / Apache-2.0)
+- core-js v3.33.0:
+  Copyright (c) 2014-2023 Denis Pushkarev (MIT)
+- @egjs/hammerjs / Hammer.JS v2.0.17-rc:
+  Copyright (c) 2018-present NAVER Corp.; Copyright (C) 2011-2017 Jorik Tangelder (MIT)
+- component-emitter:
+  Copyright (c) 2014 Component contributors (MIT)
+- keycharm:
+  Copyright (c) 2014 Almende B.V. and individual contributors (MIT / Apache-2.0)
+- uuid:
+  Copyright (c) 2010-2020 Robert Kieffer and other contributors (MIT)
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+
+def _offline_license_comment():
+    """Build an HTML comment carrying third-party copyright and MIT license
+    notices for offline HTML files that inline vendor/vis-network.min.js."""
+    lic_path = _asset_path("THIRD_PARTY_LICENSES.md")
+    text = None
+    if os.path.exists(lic_path):
+        try:
+            with open(lic_path, encoding="utf-8") as f:
+                text = f.read().strip()
+        except OSError:
+            text = None
+    if not text:
+        text = _FALLBACK_THIRD_PARTY_NOTICE
+    # Prevent premature HTML comment termination (`--` is disallowed inside comments)
+    safe = text.replace("--", "- -")
+    return "<!--\n%s\n-->" % safe
+
+
 def cmd_render(args):
     store = _load()
     tpl_path = _asset_path("templates", "graph.html")
@@ -134,7 +188,8 @@ def cmd_render(args):
             die("vendor/%s sha256 mismatch (%s); refusing to render. "
                 "Restore the pinned file or pass --cdn explicitly."
                 % (core.VENDOR_JS, digest))
-        lib_tag = "<script>\n%s\n</script>" % blob.decode("utf-8")
+        lib_tag = "%s\n<script>\n%s\n</script>" % (
+            _offline_license_comment(), blob.decode("utf-8"))
 
     errors, warnings = run_check(store)
     out = args.out or os.path.join(store.dir, "graph.html")

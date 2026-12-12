@@ -380,17 +380,22 @@ def run_check_issues(store, deep=False, artifacts=False, verbose=False):
                                 action="review decision %s and supersede or retire"
                                        % nid)
             if n.get("status") == "pending":
-                if n.get("chosen") and not _is_superseded(n):
+                if n.get("chosen") is not None and not _is_superseded(n):
+                    ch_val = n.get("chosen")
+                    if isinstance(ch_val, str) and ch_val.strip():
+                        act = ("confirm status: crdm decide %s --chosen %r "
+                               "--rationale \"<reason>\" (or supersede with "
+                               "chosen= to keep pending)" % (nid, ch_val))
+                    else:
+                        act = ("crdm supersede %s chosen= --note "
+                               "\"clear legacy empty choice\"" % nid)
                     add_warn(
                         "PENDING_DECISION_WITH_CHOSEN",
                         "%s is pending but has chosen=%r (legacy record; "
                         "confirm status with decide, or supersede with "
-                        "chosen= or status=made)" % (nid, n.get("chosen")),
+                        "chosen= or status=made)" % (nid, ch_val),
                         node_ids=[nid],
-                        action="confirm status: crdm decide %s --chosen %r "
-                               "--rationale \"<reason>\" (or supersede with "
-                               "chosen= to keep pending)"
-                               % (nid, n.get("chosen")))
+                        action=act)
                 for f in ("continue_if", "pivot_if", "stop_if"):
                     val = n.get(f)
                     if isinstance(val, str):
