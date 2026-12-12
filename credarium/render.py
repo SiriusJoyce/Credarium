@@ -108,16 +108,20 @@ def _write_agent_block(root):
 
 _FALLBACK_THIRD_PARTY_NOTICE = """Third-Party Licenses (bundled vendor/vis-network.min.js)
 
-- vis-network v9.1.9 (including vis-data, vis-util):
+- vis-network v9.1.9:
   Copyright (c) 2011-2017 Almende B.V.; Copyright (c) 2017-2019 visjs contributors (MIT / Apache-2.0)
+- vis-data:
+  Copyright (c) 2014-2017 Almende B.V. (MIT / Apache-2.0)
+- vis-util:
+  Copyright (c) 2014-2017 Almende B.V.; Copyright (c) 2018-2019 Contributors (MIT / Apache-2.0)
 - core-js v3.33.0:
   Copyright (c) 2014-2023 Denis Pushkarev (MIT)
 - @egjs/hammerjs / Hammer.JS v2.0.17-rc:
   Copyright (c) 2018-present NAVER Corp.; Copyright (C) 2011-2017 Jorik Tangelder (MIT)
 - component-emitter:
   Copyright (c) 2014 Component contributors (MIT)
-- keycharm:
-  Copyright (c) 2014 Almende B.V. and individual contributors (MIT / Apache-2.0)
+- keycharm (https://github.com/AlexDM0/keycharm):
+  Copyright (c) 2014 Almende B.V. (MIT / Apache-2.0)
 - uuid:
   Copyright (c) 2010-2020 Robert Kieffer and other contributors (MIT)
 

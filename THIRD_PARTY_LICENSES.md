@@ -8,7 +8,7 @@ upstream copyright notices and license text.
 
 ## Bundled Components (`vendor/vis-network.min.js`)
 
-### vis-network (v9.1.9), vis-data, and vis-util
+### vis-network (v9.1.9)
 
 - **Homepage**: https://visjs.github.io/vis-network/
 - **Copyright**:
@@ -16,6 +16,20 @@ upstream copyright notices and license text.
   - Copyright (c) 2017-2019 visjs contributors, https://github.com/visjs
 - **License**: Dual-licensed under Apache-2.0 and MIT (distributed here under MIT;
   Apache-2.0 alternatively available at https://www.apache.org/licenses/LICENSE-2.0).
+
+### vis-data
+
+- **Homepage**: https://github.com/visjs/vis-data
+- **Copyright**: Copyright (c) 2014-2017 Almende B.V.
+- **License**: Dual-licensed under Apache-2.0 and MIT (distributed here under MIT).
+
+### vis-util
+
+- **Homepage**: https://github.com/visjs/vis-util
+- **Copyright**:
+  - Copyright (c) 2014-2017 Almende B.V.
+  - Copyright (c) 2018-2019 Contributors
+- **License**: Dual-licensed under Apache-2.0 and MIT (distributed here under MIT).
 
 ### core-js (v3.33.0)
 
@@ -39,8 +53,8 @@ upstream copyright notices and license text.
 
 ### keycharm
 
-- **Homepage**: https://github.com/visjs/keycharm
-- **Copyright**: Copyright (c) 2014 Almende B.V. and individual contributors
+- **Homepage**: https://github.com/AlexDM0/keycharm
+- **Copyright**: Copyright (c) 2014 Almende B.V.
 - **License**: Dual-licensed under Apache-2.0 and MIT (distributed here under MIT).
 
 ### uuid
