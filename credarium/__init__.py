@@ -20,8 +20,9 @@ from .core import (
     edge_key,
     rec_key,
 )
-from .store import Store, find_root
+from .store import Store, find_root, replay_at_tx
 from .check import run_check, run_check_issues
+from .views import compute_diff
 from .rocrate import build_rocrate_1_2
 from .cli import build_parser, main
 
@@ -38,6 +39,8 @@ __all__ = [
     "CredariumError",
     "Store",
     "find_root",
+    "replay_at_tx",
+    "compute_diff",
     "die",
     "edge_key",
     "rec_key",

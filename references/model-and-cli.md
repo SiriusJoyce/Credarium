@@ -239,9 +239,10 @@ the assigned IDs directly.
 
 | Command | Purpose |
 | --- | --- |
-| `map` | Project overview (default 4,000 chars) |
-| `view` | Current research frontier (default 6,000 chars; optional `--area`) |
-| `focus ID` | Local expansion (default `--hops 2`, 8,000 chars) |
+| `map` | Project overview (default 4,000 chars; optional `--at-tx N`) |
+| `view` | Current research frontier (default 6,000 chars; optional `--area`, `--at-tx N`) |
+| `focus ID` | Local expansion (default `--hops 2`, 8,000 chars; optional `--at-tx N`) |
+| `diff` | Compare graph state and diagnostics across transactions (`--tx A..B`, `--tx A`, `--json`) |
 | `show ID --json` | Full record with incoming and outgoing edges |
 | `list --needs-review --json` | Active review candidates (also `--retracted`, `--superseded`, `--type`, `--area`) |
 | `search QUERY --json` | Search indexed node fields and edge `why` (`--field`, `--type`, `--area`, `--exact`, `--any`) |
@@ -283,6 +284,7 @@ Inspect internal edges, scope differences, merged objections/resolutions,
 | `--json` | Structured diagnostic output (`summary`, `errors`, `warnings`, issue codes) |
 | `--strict` | Exit 1 if any warning remains (not only errors) |
 | `--since-tx N` | Filter node-scoped diagnostics to nodes touched after tx `N` (global errors always kept) |
+| `--at-tx N` | Deterministically audit historical state replayed at tx `N` (using tx `N`'s timestamp; skips live disk artifact checks) |
 | `--baseline FILE` | Suppress diagnostics matching fingerprints from a prior `check --json` output |
 | `--artifacts` | Verify tracked local artifact SHA-256 digests and check missing local paths |
 | `--deep` | Replay journal, compare snapshot, and verify recorded artifact hashes |
@@ -303,7 +305,8 @@ files inside the project root (`crdm upgrade` migrates legacy v1 stores). Use
 `supersede` to accept revised report bytes when a hash baseline exists.
 
 `crdm render` writes an offline interactive HTML graph (`.credarium/graph.html`
-by default; pass `--cdn` only when online rendering is intended).
+by default; supports `--at-tx N` for historical snapshots; pass `--cdn` only
+when online rendering is intended).
 
 `crdm export rocrate --license TEXT` writes RO-Crate 1.2 metadata. Targeting
 the project root writes `ro-crate-metadata.json` in place; targeting a separate

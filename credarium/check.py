@@ -34,6 +34,7 @@ from .schema import (
 )
 from .store import (
     _extract_snapshot_meta_tx,
+    _load_maybe_at_tx,
     _load_readonly,
     _replay_journal_strict,
     _store,
@@ -67,13 +68,23 @@ def _issue_fingerprint(iss):
     )
 
 
-def run_check_issues(store, deep=False, artifacts=False, verbose=False):
+def run_check_issues(store, deep=False, artifacts=False, verbose=False,
+                     as_of_dt=None, check_fs=None):
     """Run all integrity and epistemic consistency checks on `store`, returning
     `(error_issues, warning_issues)` of structured issue dicts. Crash-safe even
-    on hand-corrupted snapshots missing core fields."""
+    on hand-corrupted snapshots missing core fields.
+    When `store` is a historical `--at-tx` replay (or `as_of_dt` is supplied),
+    time-based checks evaluate strictly against `as_of_dt` and live working-tree
+    artifact disk checks are skipped unless `check_fs=True`."""
     errors, warnings = [], []
     nodes, edges = store.nodes, store.edges
     unbaselined_existing = []
+    if as_of_dt is None:
+        as_of_dt = getattr(store, "as_of_dt", None)
+    if check_fs is None:
+        check_fs = not getattr(store, "_is_historical", False)
+    eval_now = (as_of_dt if as_of_dt is not None
+                else datetime.datetime.now().astimezone())
 
     def add_err(code, msg, node_ids=None, edge_key=None, action=None):
         errors.append(_issue(code, "error", msg, node_ids, edge_key, action))
@@ -279,7 +290,7 @@ def run_check_issues(store, deep=False, artifacts=False, verbose=False):
                 dts = [d for d in dts if d is not None]
                 dt = max(dts) if dts else core._parse_iso_dt(n.get("created"))
                 if dt is not None:
-                    age = (datetime.datetime.now().astimezone() - dt).days
+                    age = (eval_now - dt).days
                     if age > MAX_STALE_DAYS:
                         if evs:
                             add_warn("STALE_CLAIM",
@@ -310,7 +321,7 @@ def run_check_issues(store, deep=False, artifacts=False, verbose=False):
                              node_ids=[nid],
                              action="stage evidence inside project root and supersede %s"
                                     % nid)
-                else:
+                elif check_fs:
                     path = core._resolve_local_artifact(store.root, link)
                     if isinstance(art, dict) and not _artifact_schema_errors(art):
                         if path is None or not os.path.isfile(path):
@@ -509,10 +520,12 @@ def run_check_issues(store, deep=False, artifacts=False, verbose=False):
     return errors, warnings
 
 
-def run_check(store, deep=False, artifacts=False, verbose=False):
+def run_check(store, deep=False, artifacts=False, verbose=False,
+              as_of_dt=None, check_fs=None):
     """Backward-compatible wrapper returning `(error_messages, warning_messages)`."""
     errs, warns = run_check_issues(
-        store, deep=deep, artifacts=artifacts, verbose=verbose)
+        store, deep=deep, artifacts=artifacts, verbose=verbose,
+        as_of_dt=as_of_dt, check_fs=check_fs)
     return [i["message"] for i in errs], [i["message"] for i in warns]
 
 
@@ -590,17 +603,26 @@ def _filter_issues(issues, touched_nodes=None, baseline_fps=None):
 
 
 def cmd_check(args):
-    store = _load_readonly()
     deep = bool(getattr(args, "deep", False))
     artifacts = bool(getattr(args, "artifacts", False))
     verbose = bool(getattr(args, "verbose", False))
     as_json = bool(getattr(args, "json", False))
     strict = bool(getattr(args, "strict", False))
     since_tx = getattr(args, "since_tx", None)
+    at_tx = getattr(args, "at_tx", None)
     baseline_path = getattr(args, "baseline", None)
 
     if since_tx is not None and since_tx < 0:
         die("--since-tx must be >= 0")
+    if at_tx is not None:
+        if artifacts:
+            die("--artifacts cannot be combined with --at-tx "
+                "(Credarium does not archive historical file contents)")
+        if since_tx is not None and since_tx > at_tx:
+            die("--since-tx (%d) cannot exceed --at-tx (%d)" % (since_tx, at_tx))
+        store = _load_maybe_at_tx(at_tx)
+    else:
+        store = _load_readonly()
 
     err_issues, warn_issues = run_check_issues(
         store, deep=deep, artifacts=artifacts, verbose=verbose)
@@ -621,6 +643,8 @@ def cmd_check(args):
         payload = {
             "status": status,
             "strict": strict,
+            "at_tx": at_tx,
+            "as_of": store.as_of_at if at_tx is not None else None,
             "since_tx": since_tx,
             "filtered_count": total_filtered,
             "summary": {
@@ -645,13 +669,17 @@ def cmd_check(args):
         for iss in warn_issues:
             print("- %s" % iss["message"])
     if not err_issues and not warn_issues:
-        if deep or artifacts or verbose or since_tx is not None or baseline_path:
+        if (deep or artifacts or verbose or since_tx is not None
+                or at_tx is not None or baseline_path):
             parts = [
                 "%d nodes" % len(store.nodes),
                 "%d edges" % len(store.edges),
-                "%d tx%s" % (store.last_tx(), " replayed" if deep else ""),
+                "%d tx%s" % (store.last_tx(),
+                             " replayed" if (deep or at_tx is not None) else ""),
             ]
-            if deep or artifacts:
+            if at_tx is not None:
+                parts.append("at tx %d (%s)" % (at_tx, store.as_of_at or "?"))
+            if (deep or artifacts) and at_tx is None:
                 total_local = 0
                 verified_local = 0
                 for n in store.nodes.values():

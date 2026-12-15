@@ -36,8 +36,8 @@ from .schema import (
     validate_edge,
     validate_node,
 )
-from .store import _load, _store
-from .check import run_check
+from .store import _load_maybe_at_tx, _load_readonly, _store, replay_at_tx
+from .check import run_check, run_check_issues
 
 def _line_claim(store, n, detail=False):
     bits = ["- `%s` %s [%s]" % (n["id"], n["title"], n.get("verdict", "?"))]
@@ -266,7 +266,7 @@ def cmd_map(args):
     folded branches, area summaries, and global decision outline."""
     if not args.all and args.max_chars < 1:
         die("--max-chars must be positive")
-    store = _load()
+    store = _load_maybe_at_tx(getattr(args, "at_tx", None))
     errors, warnings = run_check(store)
     area = args.area
     def in_area(n):
@@ -289,12 +289,15 @@ def cmd_map(args):
                 if n.get("type") == "decision" and n.get("status") == "retired")
 
     blocks = []
+    at_tag = ("  ·  AT TX %d (%s)" % (store.as_of_tx, store.as_of_at or "?")
+              if store.as_of_tx is not None else "")
     head = (
-        "# credarium map%s\n\n"
+        "# credarium map%s%s\n\n"
         "%d live nodes (%d claims · %d folded) · %d edges · tx %d\n"
         "decisions: pending:%d made:%d retired:%d · "
         "issues: %d errors, %d warnings\n"
         % ("  ·  SYNTHETIC DATA" if _is_synthetic_store(store) else "",
+           at_tag,
            len(live_nodes), n_claims, len(fold_projs), len(store.edges),
            store.last_tx(), n_pend, n_made, n_ret, len(errors), len(warnings))
     )
@@ -501,7 +504,7 @@ def cmd_focus(args):
         die("--hops must be >= 0")
     if not args.all and args.max_chars < 1:
         die("--max-chars must be positive")
-    store = _load()
+    store = _load_maybe_at_tx(getattr(args, "at_tx", None))
     target = store.node(args.id)
     errors, warnings = run_check(store)
     tid = target["id"]
@@ -516,7 +519,9 @@ def cmd_focus(args):
 
     blocks = []
     # Header + target full detail
-    hdr_lines = ["# focus `%s` %s\n" % (tid, target.get("title", ""))]
+    at_suffix = ("  ·  AT TX %d (%s)" % (store.as_of_tx, store.as_of_at or "?")
+                 if store.as_of_tx is not None else "")
+    hdr_lines = ["# focus `%s` %s%s\n" % (tid, target.get("title", ""), at_suffix)]
     primary_key = {"claim": "verdict", "decision": "status",
                    "evidence": "ekind"}.get(target.get("type"), "status")
     primary_lbl = "kind" if primary_key == "ekind" else primary_key
@@ -728,7 +733,7 @@ def cmd_focus(args):
 def cmd_view(args):
     if not args.all and args.max_chars < 1:
         die("--max-chars must be positive")
-    store = _load()
+    store = _load_maybe_at_tx(getattr(args, "at_tx", None))
     errors, warnings = run_check(store)
     budget = args.max_chars
     area = args.area
@@ -766,8 +771,11 @@ def cmd_view(args):
     vs = " ".join(v_parts)
     n_hidden = sum(1 for n in store.nodes.values() if _is_superseded(n))
     fold_note = (" · %d folded" % len(fold_projs)) if fold_projs else ""
-    head = "# credarium view%s\n\n%d nodes (%d superseded hidden%s) · %d edges · tx %d · %s\nclaims: %s\n" % (
+    at_tag = ("  ·  AT TX %d (%s)" % (store.as_of_tx, store.as_of_at or "?")
+              if store.as_of_tx is not None else "")
+    head = "# credarium view%s%s\n\n%d nodes (%d superseded hidden%s) · %d edges · tx %d · %s\nclaims: %s\n" % (
         "  ·  SYNTHETIC DATA" if _is_synthetic_store(store) else "",
+        at_tag,
         len(store.nodes), n_hidden, fold_note, len(store.edges),
         store.last_tx(), str(store.meta.get("created") or "?")[:10], vs or "none")
     blocks.append((1, "header", True, head, []))
@@ -1312,7 +1320,7 @@ def cmd_consolidate(args):
                     % (sid, fmap[sid], fmap[sid]))
 
     if not args.apply:
-        store = _load()
+        store = _load_maybe_at_tx(None)
         _validate_sources(store)
         preview_carry = (bool(args.carry_scope)
                          or not bool(args.confirm_scope_merge))
@@ -1511,3 +1519,305 @@ def cmd_consolidate(args):
     print("consolidated %s -> %s (%d migrated edge(s)%s) (tx %d)"
           % (", ".join(src_ids), nid, migrated_count,
              ", scopes carried" if args.carry_scope and diff_n else "", tx))
+
+
+# ------------------------------------------------------------ diff / replay --
+
+def parse_tx_range(spec, last_tx):
+    """Parse `--tx` range spec into `(tx_a, tx_b)` with `0 <= tx_a <= tx_b <= last_tx`.
+    Accepts `A..B`, `A..` / `A` (compare A..HEAD), `..B` (compare 0..B), or
+    None (latest transaction: `max(0, last_tx - 1)..last_tx`)."""
+    if spec is None:
+        return (max(0, last_tx - 1), last_tx)
+    raw = str(spec).strip()
+    if not raw:
+        die("--tx range cannot be empty (expected A..B or A)")
+    def _parse_int(tok):
+        tok = tok.strip()
+        try:
+            v = int(tok)
+        except ValueError:
+            die("invalid transaction number %r in --tx %r" % (tok, spec))
+        return v
+    if ".." in raw:
+        left, right = raw.split("..", 1)
+        if ".." in right:
+            die("invalid --tx range %r (expected A..B)" % spec)
+        tx_a = _parse_int(left) if left.strip() else 0
+        tx_b = _parse_int(right) if right.strip() else last_tx
+    else:
+        tx_a = _parse_int(raw)
+        tx_b = last_tx
+    if tx_a < 0 or tx_b < 0:
+        die("transaction numbers in --tx must be >= 0 (got %d..%d)"
+            % (tx_a, tx_b))
+    if tx_a > tx_b:
+        die("invalid --tx range %d..%d (start > end)" % (tx_a, tx_b))
+    if tx_b > last_tx:
+        die("tx %d out of range (last_tx is %d)" % (tx_b, last_tx))
+    return (tx_a, tx_b)
+
+
+def _issue_diff_key(iss):
+    return (
+        iss.get("code"),
+        tuple(iss.get("node_ids") or ()),
+        tuple(iss.get("edge_key") or ()),
+    )
+
+
+def compute_diff(store, tx_a, tx_b):
+    """Deterministically diff graph state and diagnostics between `tx_a` and `tx_b`."""
+    store_a = replay_at_tx(store, tx_a)
+    store_b = replay_at_tx(store, tx_b)
+
+    txs = [
+        {"tx": e["tx"], "at": e.get("at"), "cmd": e.get("cmd"),
+         "note": e.get("note")}
+        for e in store.journal
+        if tx_a < e["tx"] <= tx_b
+    ]
+
+    nodes_added = []
+    nodes_removed = []
+    nodes_modified = []
+    all_nids = sorted(set(store_a.nodes) | set(store_b.nodes))
+    for nid in all_nids:
+        na = store_a.nodes.get(nid)
+        nb = store_b.nodes.get(nid)
+        if na is None and nb is not None:
+            nodes_added.append({
+                "id": nid, "type": nb.get("type"),
+                "title": nb.get("title", ""),
+                "state": _verdict(nb),
+                "area": nb.get("area"),
+                "scope": nb.get("scope"),
+            })
+        elif nb is None and na is not None:
+            nodes_removed.append({
+                "id": nid, "type": na.get("type"),
+                "title": na.get("title", ""),
+                "state": _verdict(na),
+            })
+        else:
+            changes = {}
+            for k in sorted(set(na) | set(nb)):
+                if k in ("updated", "created"):
+                    continue
+                if na.get(k) != nb.get(k):
+                    changes[k] = {"before": na.get(k), "after": nb.get(k)}
+            if changes:
+                nodes_modified.append({
+                    "id": nid, "type": nb.get("type"),
+                    "title": nb.get("title", ""),
+                    "changes": changes,
+                })
+
+    edges_added = []
+    edges_removed = []
+    edges_modified = []
+    all_eks = sorted(set(store_a.edges) | set(store_b.edges))
+    for ek in all_eks:
+        ea = store_a.edges.get(ek)
+        eb = store_b.edges.get(ek)
+        if ea is None and eb is not None:
+            edges_added.append({
+                "from": ek[0], "relation": ek[1], "to": ek[2],
+                "strength": eb.get("strength"), "why": eb.get("why"),
+                "resolved": eb.get("resolved"),
+            })
+        elif eb is None and ea is not None:
+            edges_removed.append({
+                "from": ek[0], "relation": ek[1], "to": ek[2],
+                "strength": ea.get("strength"), "why": ea.get("why"),
+            })
+        else:
+            changes = {}
+            for k in ("strength", "why", "resolved", "provenance"):
+                if ea.get(k) != eb.get(k):
+                    changes[k] = {"before": ea.get(k), "after": eb.get(k)}
+            if changes:
+                edges_modified.append({
+                    "from": ek[0], "relation": ek[1], "to": ek[2],
+                    "changes": changes,
+                })
+
+    folds_a = _folds(store_a)
+    folds_b = _folds(store_b)
+    folds_changed = []
+    for rid in sorted(set(folds_a) | set(folds_b)):
+        fa = folds_a.get(rid)
+        fb = folds_b.get(rid)
+        if fa != fb:
+            if fa is None:
+                action = "folded"
+            elif fb is None:
+                action = "unfolded"
+            else:
+                action = "updated"
+            folds_changed.append({
+                "root": rid, "action": action,
+                "before": fa.get("members") if isinstance(fa, dict) else None,
+                "after": fb.get("members") if isinstance(fb, dict) else None,
+            })
+
+    errs_a, warns_a = run_check_issues(store_a)
+    errs_b, warns_b = run_check_issues(store_b)
+    ea_keys = {_issue_diff_key(i) for i in errs_a}
+    eb_keys = {_issue_diff_key(i) for i in errs_b}
+    wa_keys = {_issue_diff_key(i) for i in warns_a}
+    wb_keys = {_issue_diff_key(i) for i in warns_b}
+
+    return {
+        "from_tx": tx_a,
+        "to_tx": tx_b,
+        "from_at": store_a.as_of_at,
+        "to_at": store_b.as_of_at,
+        "transactions": txs,
+        "summary": {
+            "transactions": len(txs),
+            "nodes_added": len(nodes_added),
+            "nodes_removed": len(nodes_removed),
+            "nodes_modified": len(nodes_modified),
+            "edges_added": len(edges_added),
+            "edges_removed": len(edges_removed),
+            "edges_modified": len(edges_modified),
+            "folds_changed": len(folds_changed),
+            "new_errors": sum(1 for i in errs_b if _issue_diff_key(i) not in ea_keys),
+            "resolved_errors": sum(1 for i in errs_a if _issue_diff_key(i) not in eb_keys),
+            "new_warnings": sum(1 for i in warns_b if _issue_diff_key(i) not in wa_keys),
+            "resolved_warnings": sum(1 for i in warns_a if _issue_diff_key(i) not in wb_keys),
+        },
+        "nodes": {
+            "added": nodes_added,
+            "removed": nodes_removed,
+            "modified": nodes_modified,
+        },
+        "edges": {
+            "added": edges_added,
+            "removed": edges_removed,
+            "modified": edges_modified,
+        },
+        "folds": folds_changed,
+        "diagnostics": {
+            "new_errors": [i for i in errs_b if _issue_diff_key(i) not in ea_keys],
+            "resolved_errors": [i for i in errs_a if _issue_diff_key(i) not in eb_keys],
+            "new_warnings": [i for i in warns_b if _issue_diff_key(i) not in wa_keys],
+            "resolved_warnings": [i for i in warns_a if _issue_diff_key(i) not in wb_keys],
+        },
+    }
+
+
+def cmd_diff(args):
+    """Compare graph state and deterministic diagnostics across transactions."""
+    store = _load_readonly()
+    if store.tx_order_errors:
+        die("journal has invalid transaction order: %s — inspect %s"
+            % ("; ".join(store.tx_order_errors), store.journal_path))
+    last_tx = store.last_tx()
+    tx_a, tx_b = parse_tx_range(getattr(args, "tx_range", None), last_tx)
+    diff = compute_diff(store, tx_a, tx_b)
+
+    if getattr(args, "json", False):
+        print(json.dumps(diff, ensure_ascii=False, indent=2, sort_keys=True))
+        return
+
+    print("# credarium diff  ·  tx %d..%d\n" % (tx_a, tx_b))
+    if diff["from_at"] or diff["to_at"]:
+        print("range: tx %d (%s) -> tx %d (%s) · %d transaction(s)\n"
+              % (tx_a, diff["from_at"] or "origin",
+                 tx_b, diff["to_at"] or "?",
+                 diff["summary"]["transactions"]))
+    s = diff["summary"]
+    has_changes = any(s[k] for k in (
+        "nodes_added", "nodes_removed", "nodes_modified",
+        "edges_added", "edges_removed", "edges_modified", "folds_changed",
+        "new_errors", "resolved_errors", "new_warnings", "resolved_warnings"))
+    if not has_changes:
+        print("no graph or diagnostic changes between tx %d and tx %d."
+              % (tx_a, tx_b))
+        return
+
+    if diff["nodes"]["added"] or diff["nodes"]["removed"] or diff["nodes"]["modified"]:
+        print("## nodes (+%d / ~%d / -%d)\n"
+              % (s["nodes_added"], s["nodes_modified"], s["nodes_removed"]))
+        for n in diff["nodes"]["added"]:
+            ar = " · %s" % n["area"] if n.get("area") else ""
+            print("- + `%s` %s (%s) [%s]%s"
+                  % (n["id"], n["title"], n["type"], n["state"], ar))
+        for n in diff["nodes"]["modified"]:
+            parts = []
+            for k, ch in n["changes"].items():
+                parts.append("%s: %r -> %r" % (k, ch["before"], ch["after"]))
+            print("- ~ `%s` %s (%s): %s"
+                  % (n["id"], n["title"], n["type"], "; ".join(parts)))
+        for n in diff["nodes"]["removed"]:
+            print("- - `%s` %s (%s) [%s]"
+                  % (n["id"], n["title"], n["type"], n["state"]))
+        print()
+
+    if diff["edges"]["added"] or diff["edges"]["removed"] or diff["edges"]["modified"]:
+        print("## edges (+%d / ~%d / -%d)\n"
+              % (s["edges_added"], s["edges_modified"], s["edges_removed"]))
+        for e in diff["edges"]["added"]:
+            extra = []
+            if e.get("strength"):
+                extra.append("[%s]" % e["strength"])
+            if e.get("why"):
+                extra.append("— %s" % e["why"])
+            if e.get("resolved"):
+                extra.append("(resolved)")
+            tail = (" " + " ".join(extra)) if extra else ""
+            print("- + `%s` -%s-> `%s`%s"
+                  % (e["from"], e["relation"], e["to"], tail))
+        for e in diff["edges"]["modified"]:
+            parts = []
+            for k, ch in e["changes"].items():
+                if k == "resolved":
+                    if ch["before"] is None and ch["after"] is not None:
+                        by = (ch["after"].get("by")
+                              if isinstance(ch["after"], dict) else None)
+                        parts.append("resolved%s"
+                                     % (" by %s" % by if by else ""))
+                    elif ch["before"] is not None and ch["after"] is None:
+                        parts.append("unresolved (reopened)")
+                    else:
+                        parts.append("resolution updated")
+                else:
+                    parts.append("%s: %r -> %r" % (k, ch["before"], ch["after"]))
+            print("- ~ `%s` -%s-> `%s`: %s"
+                  % (e["from"], e["relation"], e["to"], "; ".join(parts)))
+        for e in diff["edges"]["removed"]:
+            print("- - `%s` -%s-> `%s`" % (e["from"], e["relation"], e["to"]))
+        print()
+
+    if diff["folds"]:
+        print("## folds (%d)\n" % len(diff["folds"]))
+        for f in diff["folds"]:
+            if f["action"] == "folded":
+                print("- folded `%s` (%d member(s))"
+                      % (f["root"], len(f["after"] or [])))
+            elif f["action"] == "unfolded":
+                print("- unfolded `%s`" % f["root"])
+            else:
+                print("- updated fold `%s`" % f["root"])
+        print()
+
+    diag = diff["diagnostics"]
+    if any(diag.values()):
+        print("## diagnostics\n")
+        for i in diag["new_errors"]:
+            print("- [NEW ERR %s] %s" % (i["code"], i["message"]))
+        for i in diag["resolved_errors"]:
+            print("- [FIXED ERR %s] %s" % (i["code"], i["message"]))
+        for i in diag["new_warnings"]:
+            print("- [NEW WARN %s] %s" % (i["code"], i["message"]))
+        for i in diag["resolved_warnings"]:
+            print("- [FIXED WARN %s] %s" % (i["code"], i["message"]))
+        print()
+
+    if diff["transactions"]:
+        print("## transactions (%d)\n" % len(diff["transactions"]))
+        for t in diff["transactions"]:
+            note_s = " — %s" % t["note"] if t.get("note") else ""
+            print("- tx%d `%s`%s" % (t["tx"], t.get("cmd") or "?", note_s))

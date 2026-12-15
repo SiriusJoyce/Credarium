@@ -153,6 +153,44 @@ class TestRender(CrdmCase):
         self.assertIsNone(re.search(
             r'<script[^>]+src="https?://|<link[^>]+href="https?://', html))
 
+    def test_template_editorial_ui_distinct_colors_and_js_syntax(self):
+        import shutil, subprocess, tempfile
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(repo, "templates", "graph.html"),
+                  encoding="utf-8") as f:
+            tpl = f.read()
+        for token in (
+            'id="toolbar"',
+            'id="histBanner"',
+            'id="kpis"',
+            'applySpotlight',
+            'ERROR_NODES',
+            'det-triggers',
+            'arrowStrikethrough: false',
+            'mixHex',
+        ):
+            self.assertIn(token, tpl)
+        # supported and made must have distinct background colors
+        m_sup = re.search(r'supported:\s*\{bg:"([^"]+)"', tpl)
+        m_made = re.search(r'made:\s*\{bg:"([^"]+)"', tpl)
+        self.assertTrue(m_sup and m_made)
+        self.assertNotEqual(m_sup.group(1), m_made.group(1))
+        if shutil.which("node"):
+            scripts = re.findall(r"<script>(.*?)</script>", tpl, re.S)
+            self.assertTrue(scripts)
+            js = scripts[-1].replace("__CRDM_DATA__", "{}")
+            with tempfile.NamedTemporaryFile(
+                    "w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                tf.write(js)
+                tf_path = tf.name
+            try:
+                res = subprocess.run(
+                    ["node", "--check", tf_path],
+                    capture_output=True, text=True)
+                self.assertEqual(0, res.returncode, res.stderr)
+            finally:
+                os.remove(tf_path)
+
 
 if __name__ == "__main__":
     unittest.main()

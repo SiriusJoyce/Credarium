@@ -60,6 +60,10 @@ class Store:
         self._in_memory_replayed = 0   # txs replayed in memory by _load()
         self._lock_depth = 0
         self._lock_exclusive = False
+        self.as_of_tx = None
+        self.as_of_at = None
+        self.as_of_dt = None
+        self._is_historical = False
 
     def _clear_state(self):
         self.meta = {}
@@ -647,6 +651,69 @@ def _load():
             "replayed journal state (run `crdm rebuild` to refresh snapshot)\n"
             % (snap_tx, jtx))
     return store
+
+
+def replay_at_tx(store, tx_target):
+    """Build a read-only in-memory Store snapshot replayed deterministically
+    through transaction `tx_target` (`0 <= tx_target <= store.last_tx()`).
+    `tx_target == 0` yields an empty pre-init snapshot for diffing from origin."""
+    if not isinstance(tx_target, int) or isinstance(tx_target, bool):
+        die("tx must be an integer, got %r" % (tx_target,))
+    if store.tx_order_errors:
+        die("journal has invalid transaction order: %s — inspect %s"
+            % ("; ".join(store.tx_order_errors), store.journal_path))
+    jtx = store.last_tx()
+    if tx_target < 0 or tx_target > jtx:
+        die("tx %d out of range (valid: 0..%d)" % (tx_target, jtx))
+    if tx_target == 0:
+        hist = Store(store.root)
+        hist.meta = {"kind": "meta", "format": core.FORMAT_NAME,
+                     "version": store.meta.get("version", core.FORMAT_VERSION),
+                     "counters": {"C": 0, "E": 0, "D": 0}, "last_tx": 0}
+        hist.snap_tx = 0
+        hist.as_of_tx = 0
+        hist.as_of_at = store.journal[0].get("at") if store.journal else None
+        hist.as_of_dt = core._parse_iso_dt(hist.as_of_at)
+        hist._is_historical = True
+        return hist
+    entries = [e for e in store.journal if e["tx"] <= tx_target]
+    if not entries or entries[-1]["tx"] != tx_target:
+        die("tx %d not found in journal (journal may have gaps)" % tx_target)
+    prev = 0
+    for e in entries:
+        t = e["tx"]
+        if t != prev + 1:
+            die("journal has tx gap before tx %d (missing tx %d); cannot "
+                "deterministically replay" % (tx_target, prev + 1))
+        prev = t
+    rep_meta, rep_nodes, rep_edges, errs = _replay_journal_strict(entries)
+    if errs:
+        die("cannot replay journal at tx %d: %s"
+            % (tx_target, "; ".join(errs[:3])))
+    hist = Store(store.root)
+    hist.meta = copy.deepcopy(rep_meta)
+    hist.meta["last_tx"] = tx_target
+    hist.snap_tx = tx_target
+    hist.nodes = copy.deepcopy(rep_nodes)
+    for ek, rec in rep_edges.items():
+        hist._index_put_edge(ek, copy.deepcopy(rec))
+    hist.journal = copy.deepcopy(entries)
+    hist.as_of_tx = tx_target
+    hist.as_of_at = entries[-1].get("at")
+    hist.as_of_dt = core._parse_iso_dt(hist.as_of_at)
+    hist._is_historical = True
+    return hist
+
+
+def _load_maybe_at_tx(at_tx=None):
+    """Load current store (`at_tx is None`) or deterministic historical replay
+    at transaction `at_tx` (`>= 1`). Never mutates disk."""
+    if at_tx is None:
+        return _load()
+    if at_tx < 1:
+        die("--at-tx must be >= 1")
+    store = _load_readonly()
+    return replay_at_tx(store, at_tx)
 
 
 def _replay_journal_strict(journal):

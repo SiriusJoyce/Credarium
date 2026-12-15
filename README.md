@@ -136,6 +136,8 @@ blocks. Review project instructions separately when upgrading.
 | Search active records | `crdm search "held-out"` |
 | Include historical records | `crdm search "held-out" --all` |
 | Check consistency | `crdm check --json` |
+| Compare changes across transactions | `crdm diff --tx 1..5` |
+| Replay historical state at tx N | `crdm view --at-tx 5` |
 | Verify local artifact hashes | `crdm check --artifacts` |
 | Generate offline HTML | `crdm render` |
 

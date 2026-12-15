@@ -37,7 +37,7 @@ from .commands import (
     cmd_upgrade,
     cmd_why,
 )
-from .views import cmd_consolidate, cmd_focus, cmd_map, cmd_view
+from .views import cmd_consolidate, cmd_diff, cmd_focus, cmd_map, cmd_view
 from .rocrate import cmd_export
 from .render import cmd_render
 
@@ -258,11 +258,15 @@ def build_parser():
                                    "blockers, and decisions outline")
     s.add_argument("--area"); s.add_argument("--all", action="store_true")
     s.add_argument("--max-chars", dest="max_chars", type=int, default=4000)
+    s.add_argument("--at-tx", dest="at_tx", type=int, default=None,
+                   help="deterministic historical replay at transaction N")
     s.set_defaults(fn=cmd_map)
 
     s = sub.add_parser("view", help="bounded frontier view for agents")
     s.add_argument("--area"); s.add_argument("--all", action="store_true")
     s.add_argument("--max-chars", dest="max_chars", type=int, default=6000)
+    s.add_argument("--at-tx", dest="at_tx", type=int, default=None,
+                   help="deterministic historical replay at transaction N")
     s.set_defaults(fn=cmd_view)
 
     s = sub.add_parser("focus", help="local multi-hop expansion around a node")
@@ -270,7 +274,19 @@ def build_parser():
     s.add_argument("--hops", type=int, default=2)
     s.add_argument("--all", action="store_true")
     s.add_argument("--max-chars", dest="max_chars", type=int, default=8000)
+    s.add_argument("--at-tx", dest="at_tx", type=int, default=None,
+                   help="deterministic historical replay at transaction N")
     s.set_defaults(fn=cmd_focus)
+
+    s = sub.add_parser("diff",
+                       help="compare graph state and diagnostics between two "
+                            "transactions")
+    s.add_argument("--tx", dest="tx_range", default=None,
+                   help="transaction range A..B (or A for A..HEAD; default: "
+                        "latest transaction)")
+    s.add_argument("--json", action="store_true",
+                   help="emit structured JSON diff")
+    s.set_defaults(fn=cmd_diff)
 
     s = sub.add_parser("show", help="full node detail + 1-hop neighbors")
     s.add_argument("id")
@@ -341,6 +357,9 @@ def build_parser():
     s.add_argument("--since-tx", dest="since_tx", type=int, default=None,
                    help="filter node-scoped issues to nodes touched after tx N "
                         "(global store errors are always kept)")
+    s.add_argument("--at-tx", dest="at_tx", type=int, default=None,
+                   help="deterministically audit historical state at tx N "
+                        "(evaluated at tx N's timestamp)")
     s.add_argument("--baseline",
                    help="path to previous `crdm check --json` output to "
                         "suppress pre-existing issues")
@@ -371,6 +390,8 @@ def build_parser():
     s.add_argument("--out"); s.add_argument("--open", action="store_true")
     s.add_argument("--cdn", action="store_true",
                    help="explicitly allow CDN script tag (online)")
+    s.add_argument("--at-tx", dest="at_tx", type=int, default=None,
+                   help="render historical snapshot replayed at tx N")
     s.set_defaults(fn=cmd_render)
     return p
 

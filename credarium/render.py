@@ -17,8 +17,8 @@ from .core import (
     now_iso,
 )
 from .schema import _folds, _is_synthetic_store
-from .store import _load
-from .check import run_check
+from .store import _load_maybe_at_tx
+from .check import run_check_issues
 
 AGENT_BLOCK = """{begin}
 ## Credarium
@@ -165,7 +165,8 @@ def _offline_license_comment():
 
 
 def cmd_render(args):
-    store = _load()
+    at_tx = getattr(args, "at_tx", None)
+    store = _load_maybe_at_tx(at_tx)
     tpl_path = _asset_path("templates", "graph.html")
     if not os.path.exists(tpl_path):
         die("template missing: %s" % tpl_path)
@@ -195,7 +196,9 @@ def cmd_render(args):
         lib_tag = "%s\n<script>\n%s\n</script>" % (
             _offline_license_comment(), blob.decode("utf-8"))
 
-    errors, warnings = run_check(store)
+    err_issues, warn_issues = run_check_issues(store)
+    errors = [i["message"] for i in err_issues]
+    warnings = [i["message"] for i in warn_issues]
     out = args.out or os.path.join(store.dir, "graph.html")
     if args.cdn and not out.endswith(".online.html"):
         out = out[:-5] + ".online.html" if out.endswith(".html") \
@@ -216,10 +219,13 @@ def cmd_render(args):
         "edges": list(store.edges.values()),
         "meta": {"synthetic": _is_synthetic_store(store),
                  "last_tx": store.last_tx(),
+                 "at_tx": store.as_of_tx,
+                 "as_of": store.as_of_at,
                  "generated": now_iso(),
                  "base": base,
                  "folds": _folds(store)},
-        "issues": {"errors": errors, "warnings": warnings},
+        "issues": {"errors": errors, "warnings": warnings,
+                   "error_items": err_issues, "warning_items": warn_issues},
     }
     # script-context-safe JSON: escaping every "<" as "\u003c" neutralizes
     # both "</script>" and HTML tokenizer double-escaped "<!--<script" sequences.
